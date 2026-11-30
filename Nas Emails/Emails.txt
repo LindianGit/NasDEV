@@ -26,9 +26,51 @@ Thanks for the below.  On your first paragraph, we had seven membership subcateg
 On your second paragraph, I discussed with my manager Mark H (cc’d) and he thinks you might be best reaching out to mHance re this but Alex should be able to confirm.
 
  
-
 Thanks
+
+ Christine
+
+-------------------------------------30/11/2026
+Hi.
+
+
+I attempted a Direct Debit migration test in DEV, but it failed. Before investigating further, I’d like to confirm whether I’m authorised to access the personal and banking information involved.
+I should have checked this before starting. I’ve paused the work until I receive guidance.
+
+Kind regards,
+
+Lindian 
+
+
+Hi Lindian, 
 
  
 
-Christine
+Happy with your access as you are under contract. @Lucy Bailey should be able to assist on the finance tables
+
+ 
+
+Kind regards
+
+ 
+
+Alexander Griffiths
+
+
+ Hi Lindian,
+
+ 
+
+Can you confirm which tables you are specifically referencing please?
+
+ 
+
+Best Regards,
+
+Lucy Bailey (she/her)
+
+ 
+
+Data Engineer
+
+
