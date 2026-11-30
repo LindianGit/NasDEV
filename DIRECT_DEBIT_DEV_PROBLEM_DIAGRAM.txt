@@ -1,0 +1,109 @@
+DIRECT DEBIT DEV PILOT - PROBLEM DIAGRAM
+=======================================
+
+The purpose of this test was to try one Direct Debit creation in DEV.
+It was a technical test, not a full migration.
+
+  RAISER'S EDGE                         SNOWFLAKE / ADF
+  -------------                        ----------------
+  One recurring gift                   Prepare one test request
+  selected as the                      using:
+  source candidate                     - a made-up reference
+            |                          - a Dynamics Contact link
+            +------------------------> - Draft status
+                                                |
+                                                | ADF POST
+                                                v
+                                       DYNAMICS DEV
+                                       ------------
+                                       Direct Debit creation
+                                                |
+                                                v
+                                          REQUEST FAILED
+                                       "Cannot find record
+                                        to be updated"
+                                       Code: 0x80040265
+
+
+WHAT WE KNOW
+------------
+* The request used a synthetic Direct Debit reference, not the real
+  reference or bank details.
+* At the time of the checks, no matching Dynamics record or Dynamics
+  cross-reference was found.
+* Snowflake recorded a failed, non-retryable writeback-state row.
+  The recorded HTTP status was null.
+* The user identified the failed ADF pipeline run as
+  63d3c14d-1ce6-40ef-8f77-aebcec0eecfe.
+* A later DEV check confirmed the linked Contact exists and is active.
+  The synthetic reference query returned no rows and the user reported
+  zero Dynamics cross-reference rows.
+* The recovery attempt also failed with the same error. Its ADF run ID
+  was 1d1b2c49-9b06-45bb-a041-67df53a82146. Failure logging succeeded.
+* Plugin tracing was set to Exception, but no plugin trace was found.
+  The evidence does not identify the exact cause.
+* The user has since said they have permission to access the data.
+  This does not establish the failure's cause.
+
+WHAT THIS DOES NOT PROVE
+------------------------
+* It does not prove that the linked Contact is missing.
+* It does not prove a plugin, mapping, permission or specific field
+  caused the failure.
+* It does not demonstrate a completed Direct Debit migration.
+
+CURRENT POSITION
+----------------
+The original and recovery failed states are both non-retryable. Following
+the recovery failure, the fixed Direct Debit ID and made-up reference were
+not found in DEV; recovery tracking and dispatchable requests were zero.
+
+An active real-time Direct Debit creation workflow reads and may update a
+related Payment Method. The failed payload did not supply that link. All
+six existing DEV Direct Debits had a Payment Method; none was visible for
+the pilot Contact. A missing link is a possible cause, not a proven cause.
+
+A separate Payment Method test is prepared locally. Its payload contains
+only a fixed ID, the existing Contact link and Bank Account type; it has
+no bank details. The user confirmed this specific DEV test was safe and
+permitted. The user ran it in DEV as ADF debug run
+33b2ca7f-3b2c-41f8-ae2d-56d39c61fb3f and reported all dispatcher steps
+succeeded. Dynamics readback confirmed the expected active Payment Method,
+type and Contact. Isolated tracking contains its expected ID; no further
+Payment Method request is dispatchable. Both Direct Debit failure states
+remain intact. This is a made-up technical test, not a migrated bank account.
+
+A Payment Method naming workflow combines bank name and account number
+in the name when both exist. Do not send real bank details during testing.
+A Bank Account business rule marks four bank fields required on the form;
+this alone does not establish Web API enforcement.
+
+A separate Direct Debit link test was prepared locally. Its made-up
+reference and Draft status are unchanged, but it uses a new fixed ID and
+links the made-up Payment Method. The test has its own tracking and keeps
+both previous failure states.
+
+The user confirmed the linked DEV payload was safe and ran ADF debug run
+a7132c19-4559-4dc5-9b43-00be91319f79, reporting all activities succeeded.
+Dynamics readback confirmed the expected Direct Debit ID, reference,
+Draft status, Contact and Payment Method. One matching tracking row was
+captured, no link-test request remains dispatchable, and both earlier
+failed states remain non-retryable.
+
+This is a successful made-up technical test, not a full RE Direct Debit
+migration. The Payment Method link is a strong lead, but the new fixed
+Direct Debit ID also changed, so the exact cause is not proven.
+
+NEXT STEP
+---------
+Agree the source mapping, required Payment Method data, handling of bank
+details and safeguards before planning a real RE Direct Debit pilot. Keep
+both earlier failed states intact; do not retry an uncertain POST without
+reconciliation and a separately agreed plan.
+
+Before any later test, recheck the Contact and live duplicates and confirm
+the safety of the exact changed payload. Do not run overlapping writers;
+the existing guards are not atomic.
+
+The user confirmed plugin tracing has been restored to Off. Do not include
+bank details or personal information in shared diagnostics.
