@@ -165,6 +165,12 @@ and point-in-time. Guards are not atomic: do not run overlapping writers.
 
 ## Financial-data and next-step decisions
 
+- On 1 December 2026 the user confirmed a full DEV load was safe and
+  permitted, selected real bank details under approved controls, identified
+  Mapping V6 in the workbook as approved, and confirmed approval of the
+  Payment Method name exposure in DEV. These confirmations do not establish
+  physical source joins, complete status mapping or approval for other
+  environments.
 - Confirm the approved RE-to-Dynamics mappings, real mandate/reference
   semantics, status and source identity for both Direct Debit and Payment
   Method. The Draft test status does not establish the real mandate status.
