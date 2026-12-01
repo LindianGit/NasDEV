@@ -1,0 +1,95 @@
+DIRECT DEBIT: MISSING BANK DETAILS AND SNOWFLAKE
+================================================
+
+CURRENT EVIDENCE
+----------------
+
+  RAISER'S EDGE
+       |
+       | RE data is extracted into Snowflake.
+       v
+  +-------------------------------------------------------------+
+  | SNOWFLAKE: RAW.RAISERS_EDGE                                 |
+  |                                                             |
+  | VW_ODS_T_GIFTS                                              |
+  |   Gift ID, constituent ID, payment method, reference        |
+  |   DDISOURCE exists; DDISourcedate was not found.            |
+  |                                                             |
+  | VW_ODS_T_REGULARGIVING                                      |
+  |   Regular giving ID, constituent ID, status                 |
+  |   Status is not proven to be the mandate status.            |
+  |                                                             |
+  | VW_ODS_T_REGULARGIVINGGIFTS                                 |
+  |   Regular giving ID and gift ID: possible link to check.    |
+  +-------------------------------------------------------------+
+
+  The checked RE definitions do not identify bank account
+  number, sort code, bank name or account-holder name.
+
+
+WHAT THE WORKBOOK SAYS
+----------------------
+
+  +---------------------------------+       +-------------------------------+
+  | Bank Finance institution        |       | Dynamics Payment Method       |
+  |                                 |       |                               |
+  | Account number                  | ----> | Account number                |
+  | Sort code                       | ----> | Sort code                     |
+  | Bank name                       | ----> | Bank name                     |
+  | Account name                    | ----> | Name on bank account          |
+  +---------------------------------+       +-------------------------------+
+          |
+          +-- This is the workbook's source label, not a confirmed
+              Snowflake table or view.
+
+  The workbook also maps Gifts.DDISourcedate to the Dynamics
+  Direct Debit "Mandate Signed On" field.
+
+
+WHAT IS MISSING FOR A FULL LOAD
+-------------------------------
+
+  +--------------------------------------+      +-----------------------------+
+  | Authorised RE bank details source    |      | RE gift / mandate           |
+  |                                      |      | in Snowflake                |
+  | Where is it?                         |      |                             |
+  | Is it available in Snowflake?        | - ?->| Which bank account belongs  |
+  | What is its table or view name?      |      | to which mandate?           |
+  +--------------------------------------+      +-----------------------------+
+                                                |
+                                                | Approved link and mapping
+                                                | are needed before loading.
+                                                v
+                              +-----------------------------------------------+
+                              | DYNAMICS DEV                                  |
+                              |                                               |
+                              | Payment Method  <----  Direct Debit          |
+                              | bank details           payer, reference,     |
+                              |                        signed date, status    |
+                              +-----------------------------------------------+
+
+  ALSO NEEDED:
+  - Where to obtain the missing DDISourcedate field.
+  - Which RE mandate statuses map to Active, Cancelled or Held.
+  - Confirmation of which mandates to load and how to handle
+    multiple bank accounts or mandates for one supporter.
+  - Confirmation of DEV controls to prevent unintended processing.
+
+
+IMPORTANT
+---------
+
+  The successful DEV pilot used a made-up reference and a Payment
+  Method without real bank details. It proved the link worked, not
+  that real bank details were migrated.
+
+  RAW.DYNAMICS contains Dynamics extracts, not a verified RE bank
+  source. Do not substitute those details for RE data without an
+  approved, verified match.
+
+  The exported RE view definitions reference RAW_PROD. Confirm the
+  source and environment before using them; do not assume the name
+  or a local definition establishes that access is approved.
+
+  Do not paste bank account values into chat. Protect real bank data
+  and do not start a full load until the missing rules are agreed.
