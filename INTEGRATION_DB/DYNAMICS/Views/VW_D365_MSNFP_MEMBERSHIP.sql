@@ -1,5 +1,6 @@
 CREATE OR REPLACE VIEW INTEGRATION_DB.DYNAMICS.VW_D365_MSNFP_MEMBERSHIP AS
 WITH PARTY AS (
+    -- Resolve RE constituent IDs to Dynamics Contact/Account IDs in Snowflake
     SELECT
         X.SOURCE_RECORD_ID AS RE_CONSTITUENT_ID,
         COUNT(DISTINCT X.GOLDEN_RECORD_ID) AS GOLDEN_RECORDS,
@@ -15,6 +16,28 @@ WITH PARTY AS (
         ON X.GOLDEN_RECORD_ID = G.GOLDEN_RECORD_ID
     WHERE X.SOURCE_SYSTEM = 'RAISERS_EDGE'
     GROUP BY X.SOURCE_RECORD_ID
+),
+
+GIFT_DONORS AS (
+    SELECT
+        ID,
+        COUNT(*) AS SOURCE_ID_ROWS,
+        MIN(NULLIF(TRIM(CONSTITUENT_ID), '')) AS RE_CONSTITUENT_ID
+    FROM RAW.RAISERS_EDGE.VW_ODS_T_GIFTS
+    GROUP BY ID
+),
+
+MEMBERSHIP_GIFT_DONORS AS (
+    SELECT
+        L.MEMBERSHIPID,
+        COALESCE(COUNT_IF(
+            G.ID IS NULL OR G.SOURCE_ID_ROWS <> 1 OR G.RE_CONSTITUENT_ID IS NULL
+        ), 0) AS INVALID_GIFT_LINKS,
+        COUNT(DISTINCT G.RE_CONSTITUENT_ID) AS DONOR_IDS,
+        MIN(G.RE_CONSTITUENT_ID) AS RE_CONSTITUENT_ID
+    FROM RAW.RAISERS_EDGE.VW_ODS_T_MEMBERSHIPGIFTS L
+    LEFT JOIN GIFT_DONORS G ON L.GIFTID = G.ID
+    GROUP BY L.MEMBERSHIPID
 ),
 
 CATEGORIES AS (
@@ -81,23 +104,32 @@ SOURCE_ROWS AS (
             '87fdf52c-0b67-4855-a275-cc264d55e1dc',
             'MEMBERSHIP:' || TO_VARCHAR(M.ID)
         ) AS PLANNED_D365_ID
+    -- Snowflake extract, not live RE. Keep the existing source view backed by
+    -- retained RAW_PROD data after RE retirement; stop refreshes, not retention.
     FROM RAW.RAISERS_EDGE.VW_ODS_T_MEMBERSHIP M
 ),
 
--- Replace placeholders only after approval. NO_EXISTING_MEMBERSHIP must be
--- derived from an agreed reconciliation, not set to TRUE for every row.
+-- Provisional DEV mappings for business review, not approved migration rules:
+-- name = internal RE membership ID; gifter = the single linked-gift constituent.
+-- Exclude workbook field "x deprecated Primary Member"; use Customer for the holder.
+-- Months Until Expiry uses calendar-month boundaries, not completed months.
+-- Confirm that the Dynamics rollup field is writable before any dispatch.
+-- Additional Member, Sub Category and original creation date lack source mappings.
+-- Omit these unresolved fields for partial-field DEV testing; missing values
+-- do not block eligibility. Dynamics acceptance still needs verification.
+-- NO_EXISTING_MEMBERSHIP must come from reconciliation, not TRUE for every row.
 -- Do not set DISPATCH_SAFETY_VERIFIED until stable-ID creation and recovery
 -- after uncertain outcomes have been tested in the target environment.
 BUSINESS_MAPPINGS AS (
     SELECT
         M.*,
-        NULL::VARCHAR AS MEMBERSHIP_NAME,
+        TO_VARCHAR(M.ID) AS MEMBERSHIP_NAME,
         NULL::VARCHAR AS SUBCATEGORY_D365_ID,
-        NULL::VARCHAR AS ADDITIONAL_MEMBER_D365_ID,
-        NULL::VARCHAR AS ADDITIONAL_MEMBER_TYPE,
-        NULL::BOOLEAN AS COMMUNICATION_PREFERENCE,
-        NULL::NUMBER AS DIFFERENCE_MONTHS,
-        NULL::VARCHAR AS GIFTER_D365_ID,
+        NULL::VARCHAR AS ADDITIONAL_MEMBER_D365_ID,  -- waiting on user input
+        NULL::VARCHAR AS ADDITIONAL_MEMBER_TYPE,     -- waiting on user input
+        DATEDIFF(
+            'month', CURRENT_DATE(), TRY_TO_DATE(LEFT(TRIM(M.DATEFINISH), 10))
+        ) AS DIFFERENCE_MONTHS,
         NULL::DATE AS RECORD_CREATED_DATE,
         NULL::BOOLEAN AS NO_EXISTING_MEMBERSHIP,
         FALSE AS BUSINESS_MAPPINGS_APPROVED,
@@ -125,6 +157,23 @@ RESOLVED AS (
             WHEN P.CONTACT_IDS = 1 AND P.ACCOUNT_IDS = 0 THEN P.CONTACT_ID
             WHEN P.ACCOUNT_IDS = 1 AND P.CONTACT_IDS = 0 THEN P.ACCOUNT_ID
         END AS CUSTOMER_D365_ID,
+        CASE
+            WHEN MG.INVALID_GIFT_LINKS = 0 AND MG.DONOR_IDS = 1
+                AND GP.GOLDEN_RECORDS = 1
+                AND GP.UNKNOWN_GDPR = 0 AND GP.SUPPRESSED = 0
+                AND GP.CONTACT_IDS + GP.ACCOUNT_IDS = 1
+                AND REGEXP_LIKE(
+                    COALESCE(GP.CONTACT_ID, GP.ACCOUNT_ID),
+                    '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+                )
+            THEN COALESCE(GP.CONTACT_ID, GP.ACCOUNT_ID)
+        END AS GIFTER_D365_ID,
+        CASE
+            WHEN GP.CONTACT_IDS = 1 AND GP.ACCOUNT_IDS = 0 THEN 'contact'
+            WHEN GP.ACCOUNT_IDS = 1 AND GP.CONTACT_IDS = 0 THEN 'account'
+        END AS GIFTER_TYPE,
+        MG.INVALID_GIFT_LINKS,
+        MG.DONOR_IDS AS GIFTER_SOURCE_DONORS,
         C.MATCHES AS CATEGORY_MATCHES,
         C.ACTIVE_MATCHES AS CATEGORY_ACTIVE_MATCHES,
         C.CATEGORY_ID,
@@ -136,6 +185,8 @@ RESOLVED AS (
         G.GATE_CODES
     FROM BUSINESS_MAPPINGS M
     LEFT JOIN PARTY P ON TRIM(M.CONSTITUENTID) = P.RE_CONSTITUENT_ID
+    LEFT JOIN MEMBERSHIP_GIFT_DONORS MG ON M.ID = MG.MEMBERSHIPID
+    LEFT JOIN PARTY GP ON MG.RE_CONSTITUENT_ID = GP.RE_CONSTITUENT_ID
     LEFT JOIN CATEGORIES C
         ON UPPER(TRIM(M.MEMBERSHIPCATEGORYDESCRIPTION)) = C.NAME_KEY
     LEFT JOIN STATUS_OPTIONS S ON UPPER(TRIM(M.STANDING)) = S.STATUS_LABEL
@@ -160,6 +211,12 @@ REASONED AS (
             IFF(COALESCE(GOLDEN_RECORDS, 0) <> 1, 'CUSTOMER_XREF_NOT_UNIQUE', NULL),
             IFF(COALESCE(UNKNOWN_GDPR, 0) > 0 OR GOLDEN_RECORDS IS NULL, 'GDPR_STATUS_UNKNOWN', NULL),
             IFF(COALESCE(SUPPRESSED, 0) > 0, 'GDPR_SUPPRESSED', NULL),
+            IFF(
+                COALESCE(GIFTER_SOURCE_DONORS, 0) <> 1
+                    OR COALESCE(INVALID_GIFT_LINKS, 0) <> 0,
+                'GIFTER_SOURCE_MISSING_OR_AMBIGUOUS', NULL
+            ),
+            IFF(GIFTER_D365_ID IS NULL, 'GIFTER_IDENTITY_UNRESOLVED', NULL),
             IFF(COALESCE(CONTACT_IDS, 0) + COALESCE(ACCOUNT_IDS, 0) <> 1, 'CUSTOMER_ID_NOT_UNIQUE', NULL),
             IFF(CUSTOMER_D365_ID IS NOT NULL AND NOT REGEXP_LIKE(
                 CUSTOMER_D365_ID, '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
@@ -172,7 +229,6 @@ REASONED AS (
             IFF(START_DATE IS NULL, 'START_DATE_MISSING_OR_INVALID', NULL),
             IFF(END_DATE IS NULL, 'END_DATE_MISSING_OR_INVALID', NULL),
             IFF(NULLIF(TRIM(MEMBERSHIP_NAME), '') IS NULL, 'MEMBERSHIP_NAME_MAPPING_PENDING', NULL),
-            IFF(SUBCATEGORY_D365_ID IS NULL, 'SUBCATEGORY_MAPPING_PENDING', NULL),
             IFF(SUBCATEGORY_D365_ID IS NOT NULL AND NOT REGEXP_LIKE(
                 LOWER(TRIM(SUBCATEGORY_D365_ID)), '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
             ), 'SUBCATEGORY_ID_INVALID', NULL),
@@ -210,23 +266,9 @@ SELECT
         WHEN XREF_MATCHES = 1 THEN NULL
         ELSE PENDING_REASONS
     END AS HOLD_REASON,
+    -- Latest mapping-table order; Communication Preference and statecode excluded.
+    -- Verify Gifter navigation names in DEV metadata before use.
     OBJECT_CONSTRUCT(
-        'msnfp_membershipid', PLANNED_D365_ID,
-        'msnfp_name', MEMBERSHIP_NAME,
-        'msnfp_customer_contact@odata.bind', IFF(
-            CUSTOMER_TYPE = 'contact', '/contacts(' || CUSTOMER_D365_ID || ')', NULL
-        ),
-        'msnfp_customer_account@odata.bind', IFF(
-            CUSTOMER_TYPE = 'account', '/accounts(' || CUSTOMER_D365_ID || ')', NULL
-        ),
-        'msnfp_MembershipCategoryId@odata.bind', IFF(
-            CATEGORY_MATCHES = 1 AND CATEGORY_ACTIVE_MATCHES = 1,
-            '/msnfp_membershipcategories(' || CATEGORY_ID || ')', NULL
-        ),
-        'mhnas_SubCategory@odata.bind', IFF(
-            SUBCATEGORY_D365_ID IS NOT NULL,
-            '/mhnas_membershipsubcategories(' || SUBCATEGORY_D365_ID || ')', NULL
-        ),
         'mhnas_AdditionalMember_contact@odata.bind', IFF(
             ADDITIONAL_MEMBER_TYPE = 'contact',
             '/contacts(' || ADDITIONAL_MEMBER_D365_ID || ')', NULL
@@ -235,12 +277,32 @@ SELECT
             ADDITIONAL_MEMBER_TYPE = 'account',
             '/accounts(' || ADDITIONAL_MEMBER_D365_ID || ')', NULL
         ),
-        'mhnas_communicationpreference', COMMUNICATION_PREFERENCE,
-        'mhnas_differencemonths', DIFFERENCE_MONTHS,
-        'msnfp_startdate', TO_CHAR(START_DATE, 'YYYY-MM-DD'),
+        'mhnas_SubCategory@odata.bind', IFF(
+            SUBCATEGORY_D365_ID IS NOT NULL,
+            '/mhnas_membershipsubcategories(' || SUBCATEGORY_D365_ID || ')', NULL
+        ),
+        'msnfp_customer_contact@odata.bind', IFF(
+            CUSTOMER_TYPE = 'contact', '/contacts(' || CUSTOMER_D365_ID || ')', NULL
+        ),
+        'msnfp_customer_account@odata.bind', IFF(
+            CUSTOMER_TYPE = 'account', '/accounts(' || CUSTOMER_D365_ID || ')', NULL
+        ),
         'msnfp_enddate', TO_CHAR(END_DATE, 'YYYY-MM-DD'),
+        'msnfp_MembershipCategoryId@odata.bind', IFF(
+            CATEGORY_MATCHES = 1 AND CATEGORY_ACTIVE_MATCHES = 1,
+            '/msnfp_membershipcategories(' || CATEGORY_ID || ')', NULL
+        ),
+        'msnfp_membershipid', PLANNED_D365_ID,
+        'msnfp_name', MEMBERSHIP_NAME,
+        'msnfp_startdate', TO_CHAR(START_DATE, 'YYYY-MM-DD'),
         'overriddencreatedon', TO_CHAR(RECORD_CREATED_DATE, 'YYYY-MM-DD'),
-        'statecode', IFF(STATUS_MATCHES = 1, STATECODE, NULL),
-        'statuscode', IFF(STATUS_MATCHES = 1, STATUSCODE, NULL)
+        'statuscode', IFF(STATUS_MATCHES = 1, STATUSCODE, NULL),
+        'mhnas_differencemonths', DIFFERENCE_MONTHS,
+        'mhnas_GifterID_contact@odata.bind', IFF(
+            GIFTER_TYPE = 'contact', '/contacts(' || GIFTER_D365_ID || ')', NULL
+        ),
+        'mhnas_GifterID_account@odata.bind', IFF(
+            GIFTER_TYPE = 'account', '/accounts(' || GIFTER_D365_ID || ')', NULL
+        )
     ) AS PAYLOAD
 FROM REASONED;
