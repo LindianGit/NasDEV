@@ -24,8 +24,8 @@ create or replace view INTEGRATION_DB.DYNAMICS.VW_D365_REQUESTS(
 -- lags our own writes, so letting it override would re-dispatch most
 -- successful records on the next run. Emit when never sent, or the last
 -- attempt was retryable, or PAYLOAD_MD5 has changed since. PRIORITY orders
--- never-sent, retryable, then changed; QUALIFY caps each entity at 2000
--- rows independently.
+-- never-sent, retryable, then changed; QUALIFY caps each pipeline and entity
+-- combination at 2000 rows independently.
 --
 -- Plain-English summary for non-technical readers:
 -- This view is the "outbox" for ADF. If a row appears here, the pipeline will
@@ -331,6 +331,24 @@ APPEAL_TEST_CTE AS (
       )
 ),
 
+-- DEV-only payment schedule dependency pilot: Campaign 142 and Designation 528.
+PAYMENT_SCHEDULE_DEPENDENCIES_PILOT_CTE AS (
+    SELECT
+        R.PIPELINE_ID,
+        R.SOURCE_INSTANCE,
+        R.ENTITY_ID,
+        R.GOLDEN_RECORD_ID,
+        R.TARGET_GUID,
+        R.HTTP_METHOD,
+        R.REQUEST_URL,
+        R.REQUEST_BODY,
+        R.AUTH_METHOD,
+        R.AUTH_CONFIG,
+        R.PAYLOAD_MD5,
+        1 AS PRIORITY
+    FROM INTEGRATION_DB.DYNAMICS.VW_D365_PAYMENT_SCHEDULE_DEPENDENCIES_PILOT_REQUESTS_DEV AS R
+),
+
 COMBINED_CTE AS (
     SELECT * FROM CONTACT_CTE
     UNION ALL
@@ -345,6 +363,8 @@ COMBINED_CTE AS (
     SELECT * FROM MEMBERSHIP_CTE
     UNION ALL
     SELECT * FROM APPEAL_TEST_CTE
+    UNION ALL
+    SELECT * FROM PAYMENT_SCHEDULE_DEPENDENCIES_PILOT_CTE
 )
 
 SELECT
@@ -362,5 +382,5 @@ SELECT
 FROM COMBINED_CTE
 QUALIFY
     ROW_NUMBER() OVER (
-        PARTITION BY ENTITY_ID ORDER BY PRIORITY, GOLDEN_RECORD_ID
+        PARTITION BY PIPELINE_ID, ENTITY_ID ORDER BY PRIORITY, GOLDEN_RECORD_ID
     ) <= 2000;
