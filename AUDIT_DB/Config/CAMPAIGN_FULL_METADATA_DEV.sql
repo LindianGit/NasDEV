@@ -1,0 +1,46 @@
+-- Preparation only. Existing metadata is not modified or enabled.
+DECLARE
+    V_TEMPLATE_ROWS NUMBER;
+    V_EXISTING_ROWS NUMBER;
+    BAD_TEMPLATE EXCEPTION (-20001, 'Expected exactly one DEV Campaign metadata template.');
+    ALREADY_EXISTS EXCEPTION (-20002, 'Campaign full-load metadata already exists; inspect it manually.');
+BEGIN
+    SELECT COUNT(*) INTO :V_TEMPLATE_ROWS
+    FROM AUDIT_DB.CONFIG.PIPELINE_METADATA
+    WHERE PIPELINE_ID = 'D365_WRITEBACK'
+      AND SOURCE_INSTANCE = 'SNOWFLAKE_DEV'
+      AND ENTITY_ID = 'CAMPAIGN'
+      AND API_BASE_URL = 'https://nasdatamig.crm11.dynamics.com/api/data/v9.2';
+
+    IF (V_TEMPLATE_ROWS <> 1) THEN
+        RAISE BAD_TEMPLATE;
+    END IF;
+
+    SELECT COUNT(*) INTO :V_EXISTING_ROWS
+    FROM AUDIT_DB.CONFIG.PIPELINE_METADATA
+    WHERE PIPELINE_ID = 'D365_CAMPAIGN_FULL_DEV'
+      AND SOURCE_INSTANCE = 'SNOWFLAKE_DEV'
+      AND ENTITY_ID = 'CAMPAIGN';
+
+    IF (V_EXISTING_ROWS <> 0) THEN
+        RAISE ALREADY_EXISTS;
+    END IF;
+
+    INSERT INTO AUDIT_DB.CONFIG.PIPELINE_METADATA (
+        PIPELINE_ID, SOURCE_INSTANCE, ENTITY_ID, SOURCE_TYPE, LOAD_TYPE,
+        API_BASE_URL, AUTH_METHOD, AUTH_CONFIG, TARGET_DATABASE,
+        TARGET_SCHEMA, TARGET_TABLE, ENABLED, NOTES
+    )
+    SELECT
+        'D365_CAMPAIGN_FULL_DEV', 'SNOWFLAKE_DEV', 'CAMPAIGN', 'VIEW', 'FULL',
+        API_BASE_URL, AUTH_METHOD, AUTH_CONFIG, 'INTEGRATION_DB', 'DYNAMICS',
+        'VW_D365_CAMPAIGN_FULL_REQUESTS_DEV', FALSE,
+        'Disabled pending DEV reconciliation and explicit dispatch approval.'
+    FROM AUDIT_DB.CONFIG.PIPELINE_METADATA
+    WHERE PIPELINE_ID = 'D365_WRITEBACK'
+      AND SOURCE_INSTANCE = 'SNOWFLAKE_DEV'
+      AND ENTITY_ID = 'CAMPAIGN'
+      AND API_BASE_URL = 'https://nasdatamig.crm11.dynamics.com/api/data/v9.2';
+
+    RETURN 'Campaign full-load metadata created disabled.';
+END;

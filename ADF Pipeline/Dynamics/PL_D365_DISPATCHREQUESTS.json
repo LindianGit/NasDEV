@@ -1,8 +1,628 @@
-﻿ {
+﻿{
     "name": "PL_D365_DispatchRequests",
     "properties": {
         "description": "Child pipeline called by PL_D365_Writeback once per entity. Reads pending requests from VW_D365_REQUESTS and dispatches each to the Dataverse Web API. Authenticates via the factory managed identity (Application User in D365) -- no OAuth token is required or passed in. A successful POST's GUID is captured before being logged as a success: the DEV Enquiry, Donor Commitment, Address Change, Consent, Postcode, Exclusion List, Direct Debit recovery, Direct Debit link and Payment Method tests use isolated tracking; other routes use XREF. A capture failure is logged as XREF_CAPTURE_FAILED, never a plain success. Every outcome is logged via SP_D365_LOG_RESPONSE, including a best-effort parse of the real HTTP status out of a failed WebActivity error message.",
         "activities": [
+            {
+                "name": "IF_BlockCampaignFull",
+                "description": "Allow the DEV one-row pilot or a separately approved full load; reject all other Campaign dispatch modes.",
+                "type": "IfCondition",
+                "dependsOn": [],
+                "userProperties": [],
+                "typeProperties": {
+                    "expression": {
+                        "value": "@and(equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_FULL_DEV'), not(and(and(equals(pipeline().parameters.SourceInstance, 'SNOWFLAKE_DEV'), equals(pipeline().parameters.EntityId, 'CAMPAIGN')), or(equals(pipeline().parameters.TestRowsPerCombo, 1), and(equals(pipeline().parameters.TestRowsPerCombo, 0), equals(pipeline().parameters.AllowCampaignFullLoad, true))))))",
+                        "type": "Expression"
+                    },
+                    "ifTrueActivities": [
+                        {
+                            "name": "FAIL_CampaignFullNotReady",
+                            "type": "Fail",
+                            "dependsOn": [],
+                            "userProperties": [],
+                            "typeProperties": {
+                                "message": "Campaign dispatch requires DEV parameters and either a one-row pilot or explicit full-load approval.",
+                                "errorCode": "CAMPAIGN_MODE_NOT_APPROVED"
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "name": "IF_CampaignFull",
+                "description": "DEV Campaign creates with live preflight and run-specific tracking; full load requires separate approval.",
+                "type": "IfCondition",
+                "dependsOn": [
+                    {
+                        "activity": "IF_BlockCampaignFull",
+                        "dependencyConditions": [
+                            "Succeeded"
+                        ]
+                    }
+                ],
+                "userProperties": [],
+                "typeProperties": {
+                    "expression": {
+                        "value": "@equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_FULL_DEV')",
+                        "type": "Expression"
+                    },
+                    "ifTrueActivities": [
+                        {
+                            "name": "LKP_CampaignFullRequests",
+                            "type": "Lookup",
+                            "dependsOn": [],
+                            "policy": {
+                                "timeout": "0.00:10:00",
+                                "retry": 0,
+                                "retryIntervalInSeconds": 30,
+                                "secureOutput": true,
+                                "secureInput": true
+                            },
+                            "userProperties": [],
+                            "typeProperties": {
+                                "source": {
+                                    "type": "SnowflakeV2Source",
+                                    "query": {
+                                        "value": "SELECT RE_CAMPAIGN_ID, GOLDEN_RECORD_ID, TARGET_GUID, REQUEST_URL, REQUEST_BODY, PAYLOAD_MD5, REQUEST_BODY:\"codename\"::VARCHAR AS RE_CAMPAIGN_CODE, COUNT(*) OVER () AS READY_REQUEST_COUNT\nFROM INTEGRATION_DB.DYNAMICS.VW_D365_CAMPAIGN_FULL_REQUESTS_DEV\nWHERE PIPELINE_ID = 'D365_CAMPAIGN_FULL_DEV'\n  AND SOURCE_INSTANCE = 'SNOWFLAKE_DEV'\n  AND ENTITY_ID = 'CAMPAIGN'@{if(greater(pipeline().parameters.TestRowsPerCombo, 0), concat('\nQUALIFY ROW_NUMBER() OVER (ORDER BY RE_CAMPAIGN_ID) <= ', string(pipeline().parameters.TestRowsPerCombo)), '')}",
+                                        "type": "Expression"
+                                    },
+                                    "exportSettings": {
+                                        "type": "SnowflakeExportCopyCommand"
+                                    },
+                                    "treatDecimalAsString": true
+                                },
+                                "dataset": {
+                                    "referenceName": "DS_Snowflake_Metadata",
+                                    "type": "DatasetReference"
+                                },
+                                "firstRowOnly": false
+                            }
+                        },
+                        {
+                            "name": "SCR_ValidateCampaignLookup",
+                            "description": "Rejects an empty or truncated Campaign lookup, including during a capped test.",
+                            "type": "Script",
+                            "dependsOn": [
+                                {
+                                    "activity": "LKP_CampaignFullRequests",
+                                    "dependencyConditions": [
+                                        "Succeeded"
+                                    ]
+                                }
+                            ],
+                            "policy": {
+                                "timeout": "0.00:05:00",
+                                "retry": 0,
+                                "retryIntervalInSeconds": 30,
+                                "secureOutput": true,
+                                "secureInput": true
+                            },
+                            "userProperties": [],
+                            "linkedServiceName": {
+                                "referenceName": "LS_Snowflake",
+                                "type": "LinkedServiceReference"
+                            },
+                            "typeProperties": {
+                                "scripts": [
+                                    {
+                                        "type": "NonQuery",
+                                        "text": {
+                                            "value": "CALL MDM_DB.GOLD.SP_ASSERT_CAMPAIGN_FULL_DEV('LOOKUP', @{length(activity('LKP_CampaignFullRequests').output.value)}, LEAST(@{if(empty(activity('LKP_CampaignFullRequests').output.value), '0', string(first(activity('LKP_CampaignFullRequests').output.value).READY_REQUEST_COUNT))}, @{if(greater(pipeline().parameters.TestRowsPerCombo, 0), string(pipeline().parameters.TestRowsPerCombo), '2147483647')}));",
+                                            "type": "Expression"
+                                        }
+                                    }
+                                ],
+                                "scriptBlockExecutionTimeout": "02:00:00"
+                            }
+                        },
+                        {
+                            "name": "SET_CampaignRequests",
+                            "type": "SetVariable",
+                            "dependsOn": [
+                                {
+                                    "activity": "SCR_ValidateCampaignLookup",
+                                    "dependencyConditions": [
+                                        "Succeeded"
+                                    ]
+                                }
+                            ],
+                            "policy": {
+                                "secureOutput": true,
+                                "secureInput": true
+                            },
+                            "userProperties": [],
+                            "typeProperties": {
+                                "variableName": "campaign_requests",
+                                "value": {
+                                    "value": "@activity('LKP_CampaignFullRequests').output.value",
+                                    "type": "Expression"
+                                }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "name": "FE_CampaignPreflightTest",
+                "description": "Evaluates the Campaign preflight decision against simulated responses; no records are written.",
+                "type": "ForEach",
+                "dependsOn": [],
+                "userProperties": [],
+                "typeProperties": {
+                    "items": {
+                        "value": "@if(equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_PREFLIGHT_TEST_DEV'), variables('campaign_preflight_test_cases'), json('[]'))",
+                        "type": "Expression"
+                    },
+                    "isSequential": true,
+                    "activities": [
+                        {
+                            "name": "SW_CheckCampaignPreflightTest",
+                            "type": "Switch",
+                            "dependsOn": [],
+                            "userProperties": [],
+                            "typeProperties": {
+                                "on": {
+                                    "value": "@if(equals(if(contains(json(item().response), concat(uriComponentToString('%40'), 'odata.nextLink')), 'HOLD', if(equals(length(json(item().response).value), 0), 'CREATE', if(equals(length(json(item().response).value), 1), if(and(equals(if(contains(first(json(item().response).value), 'mha_sourceid'), trim(string(coalesce(first(json(item().response).value).mha_sourceid, ''))), ''), string(item().RE_CAMPAIGN_ID)), equals(toUpper(if(contains(first(json(item().response).value), 'codename'), trim(string(coalesce(first(json(item().response).value).codename, ''))), '')), toUpper(trim(string(item().RE_CAMPAIGN_CODE))))), 'SKIP', 'HOLD'), 'HOLD'))), item().expected), 'PASS', 'FAIL')",
+                                    "type": "Expression"
+                                },
+                                "cases": [
+                                    {
+                                        "value": "PASS",
+                                        "activities": [
+                                            {
+                                                "name": "WAIT_CampaignPreflightTestPassed",
+                                                "type": "Wait",
+                                                "dependsOn": [],
+                                                "userProperties": [],
+                                                "typeProperties": {
+                                                    "waitTimeInSeconds": 1
+                                                }
+                                            }
+                                        ]
+                                    }
+                                ],
+                                "defaultActivities": [
+                                    {
+                                        "name": "FAIL_CampaignPreflightTest",
+                                        "type": "Fail",
+                                        "dependsOn": [],
+                                        "userProperties": [],
+                                        "typeProperties": {
+                                            "message": {
+                                                "value": "@concat('Unexpected Campaign preflight decision for test: ', item().label)",
+                                                "type": "Expression"
+                                            },
+                                            "errorCode": "CAMPAIGN_PREFLIGHT_TEST_FAILED"
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "name": "FE_CampaignLiveDecisionTest",
+                "description": "Read-only DEV test of Campaign preflight decisions against the existing Campaign 4.",
+                "type": "ForEach",
+                "dependsOn": [],
+                "userProperties": [],
+                "typeProperties": {
+                    "items": {
+                        "value": "@if(equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_LIVE_TEST_DEV'), variables('campaign_live_test_cases'), json('[]'))",
+                        "type": "Expression"
+                    },
+                    "isSequential": true,
+                    "activities": [
+                        {
+                            "name": "WEB_CampaignLiveTestRead",
+                            "type": "WebActivity",
+                            "dependsOn": [],
+                            "policy": {
+                                "timeout": "0.00:02:00",
+                                "retry": 0,
+                                "retryIntervalInSeconds": 30,
+                                "secureOutput": true,
+                                "secureInput": true
+                            },
+                            "userProperties": [],
+                            "typeProperties": {
+                                "method": "GET",
+                                "headers": {
+                                    "Accept": "application/json",
+                                    "OData-MaxVersion": "4.0",
+                                    "OData-Version": "4.0"
+                                },
+                                "url": {
+                                    "value": "@concat('https://nasdatamig.crm11.dynamics.com/api/data/v9.2/campaigns?$select=campaignid,mha_sourceid,codename&$top=2&$filter=', uriComponent(concat('(mha_sourceid eq ''', string(item().RE_CAMPAIGN_ID), ''' or codename eq ''', replace(string(item().RE_CAMPAIGN_CODE), '''', ''''''), ''')')))",
+                                    "type": "Expression"
+                                },
+                                "authentication": {
+                                    "resource": "https://nasdatamig.crm11.dynamics.com",
+                                    "credential": {
+                                        "referenceName": "cred-mi-prod-df",
+                                        "type": "CredentialReference"
+                                    }
+                                }
+                            }
+                        },
+                        {
+                            "name": "SW_CheckCampaignLiveDecision",
+                            "type": "Switch",
+                            "dependsOn": [
+                                {
+                                    "activity": "WEB_CampaignLiveTestRead",
+                                    "dependencyConditions": [
+                                        "Succeeded"
+                                    ]
+                                }
+                            ],
+                            "userProperties": [],
+                            "typeProperties": {
+                                "on": {
+                                    "value": "@if(equals(length(activity('WEB_CampaignLiveTestRead').output.value), 1), if(and(equals(toLower(string(first(activity('WEB_CampaignLiveTestRead').output.value).campaignid)), '8206358b-4928-5bae-b947-b373064d2a5e'), equals(if(contains(first(activity('WEB_CampaignLiveTestRead').output.value), 'mha_sourceid'), string(first(activity('WEB_CampaignLiveTestRead').output.value).mha_sourceid), ''), '4')), if(equals(if(contains(activity('WEB_CampaignLiveTestRead').output, concat(uriComponentToString('%40'), 'odata.nextLink')), 'HOLD', if(equals(length(activity('WEB_CampaignLiveTestRead').output.value), 0), 'CREATE', if(equals(length(activity('WEB_CampaignLiveTestRead').output.value), 1), if(and(equals(if(contains(first(activity('WEB_CampaignLiveTestRead').output.value), 'mha_sourceid'), trim(string(coalesce(first(activity('WEB_CampaignLiveTestRead').output.value).mha_sourceid, ''))), ''), string(item().RE_CAMPAIGN_ID)), equals(toUpper(if(contains(first(activity('WEB_CampaignLiveTestRead').output.value), 'codename'), trim(string(coalesce(first(activity('WEB_CampaignLiveTestRead').output.value).codename, ''))), '')), toUpper(trim(string(item().RE_CAMPAIGN_CODE))))), 'SKIP', 'HOLD'), 'HOLD'))), item().expected), 'PASS', 'FAIL'), 'FAIL'), 'FAIL')",
+                                    "type": "Expression"
+                                },
+                                "cases": [
+                                    {
+                                        "value": "PASS",
+                                        "activities": [
+                                            {
+                                                "name": "WAIT_CampaignLiveDecisionPassed",
+                                                "type": "Wait",
+                                                "dependsOn": [],
+                                                "userProperties": [],
+                                                "typeProperties": {
+                                                    "waitTimeInSeconds": 1
+                                                }
+                                            }
+                                        ]
+                                    }
+                                ],
+                                "defaultActivities": [
+                                    {
+                                        "name": "FAIL_CampaignLiveDecision",
+                                        "type": "Fail",
+                                        "dependsOn": [],
+                                        "userProperties": [],
+                                        "typeProperties": {
+                                            "message": {
+                                                "value": "@concat('Unexpected Campaign live decision or record for test: ', item().label)",
+                                                "type": "Expression"
+                                            },
+                                            "errorCode": "CAMPAIGN_LIVE_TEST_FAILED"
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "name": "FE_CampaignFullRequests",
+                "type": "ForEach",
+                "dependsOn": [
+                    {
+                        "activity": "IF_CampaignFull",
+                        "dependencyConditions": [
+                            "Succeeded"
+                        ]
+                    }
+                ],
+                "userProperties": [],
+                "typeProperties": {
+                    "items": {
+                        "value": "@variables('campaign_requests')",
+                        "type": "Expression"
+                    },
+                    "isSequential": true,
+                    "activities": [
+                        {
+                            "name": "WEB_CampaignPreflight",
+                            "description": "Checks live Dynamics DEV for the RE source ID or campaign code before creating.",
+                            "type": "WebActivity",
+                            "dependsOn": [],
+                            "policy": {
+                                "timeout": "0.00:02:00",
+                                "retry": 0,
+                                "retryIntervalInSeconds": 30,
+                                "secureOutput": true,
+                                "secureInput": true
+                            },
+                            "userProperties": [],
+                            "typeProperties": {
+                                "method": "GET",
+                                "headers": {
+                                    "Accept": "application/json",
+                                    "OData-MaxVersion": "4.0",
+                                    "OData-Version": "4.0"
+                                },
+                                "url": {
+                                    "value": "@concat('https://nasdatamig.crm11.dynamics.com/api/data/v9.2/campaigns?$select=campaignid,mha_sourceid,codename&$top=2&$filter=', uriComponent(concat('(mha_sourceid eq ''', string(item().RE_CAMPAIGN_ID), ''' or codename eq ''', replace(string(item().RE_CAMPAIGN_CODE), '''', ''''''), ''')')))",
+                                    "type": "Expression"
+                                },
+                                "authentication": {
+                                    "resource": "https://nasdatamig.crm11.dynamics.com",
+                                    "credential": {
+                                        "referenceName": "cred-mi-prod-df",
+                                        "type": "CredentialReference"
+                                    }
+                                }
+                            }
+                        },
+                        {
+                            "name": "SW_CampaignPreflight",
+                            "description": "Create only with no live match; skip an exact match and hold other matches.",
+                            "type": "Switch",
+                            "dependsOn": [
+                                {
+                                    "activity": "WEB_CampaignPreflight",
+                                    "dependencyConditions": [
+                                        "Succeeded"
+                                    ]
+                                }
+                            ],
+                            "userProperties": [],
+                            "typeProperties": {
+                                "on": {
+                                    "value": "@if(contains(activity('WEB_CampaignPreflight').output, concat(uriComponentToString('%40'), 'odata.nextLink')), 'HOLD', if(equals(length(activity('WEB_CampaignPreflight').output.value), 0), 'CREATE', if(equals(length(activity('WEB_CampaignPreflight').output.value), 1), if(and(equals(if(contains(first(activity('WEB_CampaignPreflight').output.value), 'mha_sourceid'), trim(string(coalesce(first(activity('WEB_CampaignPreflight').output.value).mha_sourceid, ''))), ''), string(item().RE_CAMPAIGN_ID)), equals(toUpper(if(contains(first(activity('WEB_CampaignPreflight').output.value), 'codename'), trim(string(coalesce(first(activity('WEB_CampaignPreflight').output.value).codename, ''))), '')), toUpper(trim(string(item().RE_CAMPAIGN_CODE))))), 'SKIP', 'HOLD'), 'HOLD')))",
+                                    "type": "Expression"
+                                },
+                                "cases": [
+                                    {
+                                        "value": "CREATE",
+                                        "activities": [
+                                            {
+                                                "name": "SCR_StartCampaignFull",
+                                                "type": "Script",
+                                                "dependsOn": [],
+                                                "policy": {
+                                                    "timeout": "0.00:05:00",
+                                                    "retry": 0,
+                                                    "retryIntervalInSeconds": 30,
+                                                    "secureOutput": true,
+                                                    "secureInput": true
+                                                },
+                                                "userProperties": [],
+                                                "linkedServiceName": {
+                                                    "referenceName": "LS_Snowflake",
+                                                    "type": "LinkedServiceReference"
+                                                },
+                                                "typeProperties": {
+                                                    "scripts": [
+                                                        {
+                                                            "type": "NonQuery",
+                                                            "text": {
+                                                                "value": "CALL MDM_DB.GOLD.SP_START_CAMPAIGN_FULL_DEV(@{item().RE_CAMPAIGN_ID}, '@{item().TARGET_GUID}', '@{item().PAYLOAD_MD5}', '@{pipeline().RunId}');",
+                                                                "type": "Expression"
+                                                            }
+                                                        }
+                                                    ],
+                                                    "scriptBlockExecutionTimeout": "02:00:00"
+                                                }
+                                            },
+                                            {
+                                                "name": "WEB_CreateCampaignFull",
+                                                "type": "WebActivity",
+                                                "dependsOn": [
+                                                    {
+                                                        "activity": "SCR_StartCampaignFull",
+                                                        "dependencyConditions": [
+                                                            "Succeeded"
+                                                        ]
+                                                    }
+                                                ],
+                                                "policy": {
+                                                    "timeout": "0.00:02:00",
+                                                    "retry": 0,
+                                                    "retryIntervalInSeconds": 30,
+                                                    "secureOutput": true,
+                                                    "secureInput": true
+                                                },
+                                                "userProperties": [],
+                                                "typeProperties": {
+                                                    "method": "PATCH",
+                                                    "headers": {
+                                                        "Accept": "application/json",
+                                                        "Content-Type": "application/json",
+                                                        "OData-MaxVersion": "4.0",
+                                                        "OData-Version": "4.0",
+                                                        "If-None-Match": "*",
+                                                        "Prefer": "return=representation"
+                                                    },
+                                                    "url": {
+                                                        "value": "@concat(item().REQUEST_URL, '?$select=campaignid')",
+                                                        "type": "Expression"
+                                                    },
+                                                    "body": {
+                                                        "value": "@{item().REQUEST_BODY}",
+                                                        "type": "Expression"
+                                                    },
+                                                    "authentication": {
+                                                        "resource": "https://nasdatamig.crm11.dynamics.com",
+                                                        "credential": {
+                                                            "referenceName": "cred-mi-prod-df",
+                                                            "type": "CredentialReference"
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            {
+                                                "name": "SCR_CaptureCampaignFull",
+                                                "description": "Captures only when Dynamics returns the planned Campaign ID.",
+                                                "type": "Script",
+                                                "dependsOn": [
+                                                    {
+                                                        "activity": "WEB_CreateCampaignFull",
+                                                        "dependencyConditions": [
+                                                            "Succeeded"
+                                                        ]
+                                                    }
+                                                ],
+                                                "policy": {
+                                                    "timeout": "0.00:05:00",
+                                                    "retry": 0,
+                                                    "retryIntervalInSeconds": 30,
+                                                    "secureOutput": true,
+                                                    "secureInput": true
+                                                },
+                                                "userProperties": [],
+                                                "linkedServiceName": {
+                                                    "referenceName": "LS_Snowflake",
+                                                    "type": "LinkedServiceReference"
+                                                },
+                                                "typeProperties": {
+                                                    "scripts": [
+                                                        {
+                                                            "type": "NonQuery",
+                                                            "text": {
+                                                                "value": "@concat('CALL MDM_DB.GOLD.SP_CAPTURE_CAMPAIGN_FULL_DEV(', string(item().RE_CAMPAIGN_ID), ', IFF(LOWER(''', replace(string(activity('WEB_CreateCampaignFull').output['campaignid']), '''', ''''''), ''') = LOWER(''', replace(string(item().TARGET_GUID), '''', ''''''), '''), ''', replace(string(item().TARGET_GUID), '''', ''''''), ''', NULL), ''', replace(string(pipeline().RunId), '''', ''''''), ''');')",
+                                                                "type": "Expression"
+                                                            }
+                                                        }
+                                                    ],
+                                                    "scriptBlockExecutionTimeout": "02:00:00"
+                                                }
+                                            },
+                                            {
+                                                "name": "APPEND_CampaignCreated",
+                                                "type": "AppendVariable",
+                                                "dependsOn": [
+                                                    {
+                                                        "activity": "SCR_CaptureCampaignFull",
+                                                        "dependencyConditions": [
+                                                            "Succeeded"
+                                                        ]
+                                                    }
+                                                ],
+                                                "userProperties": [],
+                                                "typeProperties": {
+                                                    "variableName": "campaign_created",
+                                                    "value": {
+                                                        "value": "@string(item().RE_CAMPAIGN_ID)",
+                                                        "type": "Expression"
+                                                    }
+                                                }
+                                            },
+                                            {
+                                                "name": "SCR_UncertainCampaignFull",
+                                                "type": "Script",
+                                                "dependsOn": [
+                                                    {
+                                                        "activity": "WEB_CreateCampaignFull",
+                                                        "dependencyConditions": [
+                                                            "Failed"
+                                                        ]
+                                                    }
+                                                ],
+                                                "policy": {
+                                                    "timeout": "0.00:05:00",
+                                                    "retry": 0,
+                                                    "retryIntervalInSeconds": 30,
+                                                    "secureOutput": true,
+                                                    "secureInput": true
+                                                },
+                                                "userProperties": [],
+                                                "linkedServiceName": {
+                                                    "referenceName": "LS_Snowflake",
+                                                    "type": "LinkedServiceReference"
+                                                },
+                                                "typeProperties": {
+                                                    "scripts": [
+                                                        {
+                                                            "type": "NonQuery",
+                                                            "text": {
+                                                                "value": "CALL MDM_DB.GOLD.SP_UNCERTAIN_CAMPAIGN_FULL_DEV(@{item().RE_CAMPAIGN_ID}, '@{item().TARGET_GUID}', '@{pipeline().RunId}');",
+                                                                "type": "Expression"
+                                                            }
+                                                        }
+                                                    ],
+                                                    "scriptBlockExecutionTimeout": "02:00:00"
+                                                }
+                                            },
+                                            {
+                                                "name": "FAIL_CampaignFullUncertain",
+                                                "type": "Fail",
+                                                "dependsOn": [
+                                                    {
+                                                        "activity": "SCR_UncertainCampaignFull",
+                                                        "dependencyConditions": [
+                                                            "Succeeded"
+                                                        ]
+                                                    }
+                                                ],
+                                                "userProperties": [],
+                                                "typeProperties": {
+                                                    "message": "Campaign creation failed or is uncertain. Reconcile before retrying.",
+                                                    "errorCode": "CAMPAIGN_CREATE_UNCERTAIN"
+                                                }
+                                            }
+                                        ]
+                                    },
+                                    {
+                                        "value": "SKIP",
+                                        "activities": [
+                                            {
+                                                "name": "APPEND_CampaignSkipped",
+                                                "type": "AppendVariable",
+                                                "dependsOn": [],
+                                                "userProperties": [],
+                                                "typeProperties": {
+                                                    "variableName": "campaign_live_outcomes",
+                                                    "value": {
+                                                        "value": "@concat(string(item().RE_CAMPAIGN_ID), ':SKIP_EXISTING')",
+                                                        "type": "Expression"
+                                                    }
+                                                }
+                                            }
+                                        ]
+                                    }
+                                ],
+                                "defaultActivities": [
+                                    {
+                                        "name": "APPEND_CampaignHeld",
+                                        "type": "AppendVariable",
+                                        "dependsOn": [],
+                                        "userProperties": [],
+                                        "typeProperties": {
+                                            "variableName": "campaign_live_outcomes",
+                                            "value": {
+                                                "value": "@concat(string(item().RE_CAMPAIGN_ID), ':HOLD_LIVE_MATCH')",
+                                                "type": "Expression"
+                                            }
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "name": "SET_CampaignFullRows",
+                "type": "SetVariable",
+                "dependsOn": [
+                    {
+                        "activity": "FE_CampaignFullRequests",
+                        "dependencyConditions": [
+                            "Succeeded"
+                        ]
+                    }
+                ],
+                "policy": {
+                    "secureOutput": false,
+                    "secureInput": false
+                },
+                "userProperties": [],
+                "typeProperties": {
+                    "variableName": "campaign_rows_dispatched",
+                    "value": {
+                        "value": "@string(length(variables('campaign_created')))",
+                        "type": "Expression"
+                    }
+                }
+            },
             {
                 "name": "LKP_GetRequests",
                 "description": "Fetches pending writeback requests. DEV Event batch defaults to one request unless TestRowsPerCombo specifies a larger limit; the Event Type batch remains capped at one.",
@@ -50,7 +670,7 @@
                 "userProperties": [],
                 "typeProperties": {
                     "items": {
-                        "value": "@if(equals(pipeline().parameters.PipelineId, 'D365_EVENT_BATCH'), json('[]'), activity('LKP_GetRequests').output.value)",
+                        "value": "@if(or(or(equals(pipeline().parameters.PipelineId, 'D365_EVENT_BATCH'), equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_FULL_DEV')), or(equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_PREFLIGHT_TEST_DEV'), equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_LIVE_TEST_DEV'))), json('[]'), activity('LKP_GetRequests').output.value)",
                         "type": "Expression"
                     },
                     "isSequential": false,
@@ -496,6 +1116,21 @@
                                     "value": "@equals(length(activity('WEB_EventPreflight').output.value), 0)",
                                     "type": "Expression"
                                 },
+                                "ifFalseActivities": [
+                                    {
+                                        "name": "FAIL_EventExists",
+                                        "type": "Fail",
+                                        "dependsOn": [],
+                                        "userProperties": [],
+                                        "typeProperties": {
+                                            "message": {
+                                                "value": "@concat('Dynamics already contains Event code: ', string(item().RE_EVENT_REF))",
+                                                "type": "Expression"
+                                            },
+                                            "errorCode": "EVENT_ALREADY_EXISTS"
+                                        }
+                                    }
+                                ],
                                 "ifTrueActivities": [
                                     {
                                         "name": "WEB_EventPost",
@@ -608,21 +1243,6 @@
                                             "scriptBlockExecutionTimeout": "02:00:00"
                                         }
                                     }
-                                ],
-                                "ifFalseActivities": [
-                                    {
-                                        "name": "FAIL_EventExists",
-                                        "type": "Fail",
-                                        "dependsOn": [],
-                                        "userProperties": [],
-                                        "typeProperties": {
-                                            "message": {
-                                                "value": "@concat('Dynamics already contains Event code: ', string(item().RE_EVENT_REF))",
-                                                "type": "Expression"
-                                            },
-                                            "errorCode": "EVENT_ALREADY_EXISTS"
-                                        }
-                                    }
                                 ]
                             }
                         }
@@ -634,6 +1254,30 @@
                 "description": "Returns the row count this run attempted, so the caller's watermark reflects real activity, not a backlog re-query.",
                 "type": "SetVariable",
                 "dependsOn": [
+                    {
+                        "activity": "IF_BlockCampaignFull",
+                        "dependencyConditions": [
+                            "Succeeded"
+                        ]
+                    },
+                    {
+                        "activity": "SET_CampaignFullRows",
+                        "dependencyConditions": [
+                            "Succeeded"
+                        ]
+                    },
+                    {
+                        "activity": "FE_CampaignPreflightTest",
+                        "dependencyConditions": [
+                            "Succeeded"
+                        ]
+                    },
+                    {
+                        "activity": "FE_CampaignLiveDecisionTest",
+                        "dependencyConditions": [
+                            "Succeeded"
+                        ]
+                    },
                     {
                         "activity": "FE_ApiRequests",
                         "dependencyConditions": [
@@ -659,7 +1303,14 @@
                             "key": "rowsDispatched",
                             "value": {
                                 "type": "Expression",
-                                "content": "@length(activity('LKP_GetRequests').output.value)"
+                                "content": "@if(or(equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_PREFLIGHT_TEST_DEV'), equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_LIVE_TEST_DEV')), 0, if(equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_FULL_DEV'), int(variables('campaign_rows_dispatched')), length(activity('LKP_GetRequests').output.value)))"
+                            }
+                        },
+                        {
+                            "key": "campaignLiveOutcomes",
+                            "value": {
+                                "type": "Expression",
+                                "content": "@variables('campaign_live_outcomes')"
                             }
                         }
                     ],
@@ -680,9 +1331,114 @@
             "TestRowsPerCombo": {
                 "type": "int",
                 "defaultValue": 0
+            },
+            "AllowCampaignFullLoad": {
+                "type": "bool",
+                "defaultValue": false
             }
         },
         "variables": {
+            "campaign_live_test_cases": {
+                "type": "Array",
+                "defaultValue": [
+                    {
+                        "label": "exact match",
+                        "RE_CAMPAIGN_ID": 4,
+                        "RE_CAMPAIGN_CODE": "TRUST/STAT",
+                        "expected": "SKIP"
+                    },
+                    {
+                        "label": "conflicting source ID",
+                        "RE_CAMPAIGN_ID": -1,
+                        "RE_CAMPAIGN_CODE": "TRUST/STAT",
+                        "expected": "HOLD"
+                    }
+                ]
+            },
+            "campaign_preflight_test_cases": {
+                "type": "Array",
+                "defaultValue": [
+                    {
+                        "label": "no match",
+                        "RE_CAMPAIGN_ID": 4,
+                        "RE_CAMPAIGN_CODE": "TRUST/STAT",
+                        "response": "{\"value\":[]}",
+                        "expected": "CREATE"
+                    },
+                    {
+                        "label": "exact match",
+                        "RE_CAMPAIGN_ID": 4,
+                        "RE_CAMPAIGN_CODE": "TRUST/STAT",
+                        "response": "{\"value\":[{\"mha_sourceid\":\"4\",\"codename\":\"trust/stat\"}]}",
+                        "expected": "SKIP"
+                    },
+                    {
+                        "label": "different source ID",
+                        "RE_CAMPAIGN_ID": 4,
+                        "RE_CAMPAIGN_CODE": "TRUST/STAT",
+                        "response": "{\"value\":[{\"mha_sourceid\":\"5\",\"codename\":\"TRUST/STAT\"}]}",
+                        "expected": "HOLD"
+                    },
+                    {
+                        "label": "different code",
+                        "RE_CAMPAIGN_ID": 4,
+                        "RE_CAMPAIGN_CODE": "TRUST/STAT",
+                        "response": "{\"value\":[{\"mha_sourceid\":\"4\",\"codename\":\"OTHER\"}]}",
+                        "expected": "HOLD"
+                    },
+                    {
+                        "label": "multiple matches",
+                        "RE_CAMPAIGN_ID": 4,
+                        "RE_CAMPAIGN_CODE": "TRUST/STAT",
+                        "response": "{\"value\":[{\"mha_sourceid\":\"4\",\"codename\":\"TRUST/STAT\"},{\"mha_sourceid\":\"4\",\"codename\":\"TRUST/STAT\"}]}",
+                        "expected": "HOLD"
+                    },
+                    {
+                        "label": "missing source ID",
+                        "RE_CAMPAIGN_ID": 4,
+                        "RE_CAMPAIGN_CODE": "TRUST/STAT",
+                        "response": "{\"value\":[{\"codename\":\"TRUST/STAT\"}]}",
+                        "expected": "HOLD"
+                    },
+                    {
+                        "label": "missing code",
+                        "RE_CAMPAIGN_ID": 4,
+                        "RE_CAMPAIGN_CODE": "TRUST/STAT",
+                        "response": "{\"value\":[{\"mha_sourceid\":\"4\"}]}",
+                        "expected": "HOLD"
+                    },
+                    {
+                        "label": "null source ID",
+                        "RE_CAMPAIGN_ID": 4,
+                        "RE_CAMPAIGN_CODE": "TRUST/STAT",
+                        "response": "{\"value\":[{\"mha_sourceid\":null,\"codename\":\"TRUST/STAT\"}]}",
+                        "expected": "HOLD"
+                    },
+                    {
+                        "label": "continued response",
+                        "RE_CAMPAIGN_ID": 4,
+                        "RE_CAMPAIGN_CODE": "TRUST/STAT",
+                        "response": "{\"@odata.nextLink\":\"more\",\"value\":[{\"mha_sourceid\":\"4\",\"codename\":\"TRUST/STAT\"}]}",
+                        "expected": "HOLD"
+                    }
+                ]
+            },
+            "campaign_requests": {
+                "type": "Array",
+                "defaultValue": []
+            },
+            "campaign_created": {
+                "type": "Array",
+                "defaultValue": []
+            },
+            "campaign_live_outcomes": {
+                "type": "Array",
+                "defaultValue": []
+            },
+            "campaign_rows_dispatched": {
+                "type": "String",
+                "defaultValue": "0"
+            },
             "sql_log_patch_failed": {
                 "type": "String"
             },
