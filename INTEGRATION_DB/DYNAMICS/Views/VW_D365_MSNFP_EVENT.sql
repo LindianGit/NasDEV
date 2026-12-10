@@ -25,14 +25,14 @@ create or replace view INTEGRATION_DB.DYNAMICS.VW_D365_MSNFP_EVENT(
 	OWNINGTEAM,
 	RE_EVENT_CATEGORY,
 	MHNAS_EVENTCATEGORY_D365_ID
-) as
+) COPY GRANTS AS
 -- One D365 event per RE event. The key is the RE event reference, which D365
 -- holds in mha_eventcode (matched ignoring case and padding). The reference is
 -- unique in RE and the event name is not, so mhnas_uniqueid carries the
 -- reference too. An event already in D365 is EXISTS and keeps its D365 id.
 -- Where D365 holds two rows of one reference, the oldest wins.
--- Campaign: the D365 campaign id comes from VW_D365_CAMPAIGN, so a campaign
--- D365 already held binds the same way as a new one.
+-- Campaign: use the Dynamics extract or a confirmed DEV Campaign create.
+-- Hold conflicts between the extract, tracking and XREF.
 -- Event type: the client owns the event type list, so the RE type description
 -- is matched by name to the D365 event types, ignoring case and padding.
 -- In DEV, captured IDs fill gaps in the extract; conflicting IDs are held.
@@ -68,6 +68,84 @@ CAPTURED_EVENTS AS (
         RE_EVENT_ID,
         D365_GUID
     FROM MDM_DB.GOLD.EVENT_D365_IDENTITY_DEV
+),
+
+CAMPAIGN_XREF AS (
+    SELECT
+        GOLDEN_RECORD_ID,
+        COUNT(*) AS XREF_ROWS,
+        COUNT_IF(LINKED_BY = 'CAMPAIGN_FULL_DEV') AS OWNED_XREF_ROWS,
+        MIN(LOWER(NULLIF(TRIM(SOURCE_RECORD_ID), ''))) AS D365_GUID
+    FROM MDM_DB.GOLD.XREF
+    WHERE SOURCE_SYSTEM = 'DYNAMICS'
+      AND GOLDEN_RECORD_ID LIKE 'CAMPAIGN:%'
+    GROUP BY GOLDEN_RECORD_ID
+),
+
+CAMPAIGN_XREF_TARGETS AS (
+    SELECT
+        LOWER(NULLIF(TRIM(SOURCE_RECORD_ID), '')) AS D365_GUID,
+        COUNT(DISTINCT GOLDEN_RECORD_ID) AS SOURCE_KEYS
+    FROM MDM_DB.GOLD.XREF
+    WHERE SOURCE_SYSTEM = 'DYNAMICS'
+      AND GOLDEN_RECORD_ID LIKE 'CAMPAIGN:%'
+    GROUP BY LOWER(NULLIF(TRIM(SOURCE_RECORD_ID), ''))
+),
+
+CAPTURED_CAMPAIGNS AS (
+    SELECT
+        T.RE_CAMPAIGN_ID,
+        LOWER(TRIM(T.D365_GUID)) AS D365_GUID,
+        COALESCE(
+            REGEXP_LIKE(
+                LOWER(TRIM(T.D365_GUID)),
+                '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+            )
+            AND LOWER(TRIM(T.D365_GUID)) <> '00000000-0000-0000-0000-000000000000'
+            AND X.XREF_ROWS = 1
+            AND X.OWNED_XREF_ROWS = 1
+            AND X.D365_GUID = LOWER(TRIM(T.D365_GUID))
+            AND XT.SOURCE_KEYS = 1,
+            FALSE
+        ) AS ID_VALID
+    FROM AUDIT_DB.MONITORING.CAMPAIGN_FULL_TRACKING_DEV AS T
+    LEFT JOIN CAMPAIGN_XREF AS X
+        ON X.GOLDEN_RECORD_ID = 'CAMPAIGN:' || TO_VARCHAR(T.RE_CAMPAIGN_ID)
+    LEFT JOIN CAMPAIGN_XREF_TARGETS AS XT
+        ON XT.D365_GUID = LOWER(TRIM(T.D365_GUID))
+    WHERE T.STATUS = 'CREATED'
+),
+
+CAMPAIGN_LINKS AS (
+    SELECT
+        C.RE_CAMPAIGN_ID,
+        IFF(
+            T.RE_CAMPAIGN_ID IS NOT NULL
+            AND (
+                NOT T.ID_VALID
+                OR (
+                    C.D365_ID IS NOT NULL
+                    AND LOWER(TRIM(C.D365_ID)) <> T.D365_GUID
+                )
+            ),
+            TRUE,
+            FALSE
+        ) AS ID_CONFLICT,
+        IFF(
+            T.RE_CAMPAIGN_ID IS NOT NULL
+            AND (
+                NOT T.ID_VALID
+                OR (
+                    C.D365_ID IS NOT NULL
+                    AND LOWER(TRIM(C.D365_ID)) <> T.D365_GUID
+                )
+            ),
+            NULL,
+            COALESCE(C.D365_ID, T.D365_GUID)
+        ) AS D365_ID
+    FROM INTEGRATION_DB.DYNAMICS.VW_D365_CAMPAIGN AS C
+    LEFT JOIN CAPTURED_CAMPAIGNS AS T
+        ON T.RE_CAMPAIGN_ID = C.RE_CAMPAIGN_ID
 ),
 
 D365_EVENT_TYPES_EXTRACT AS (
@@ -162,7 +240,7 @@ MAPPED AS (
                 ARRAY_CONSTRUCT_COMPACT(
                     IFF(
                         E.CAMPAIGNCODE IS NOT NULL AND C.D365_ID IS NULL,
-                        'campaign',
+                        IFF(C.ID_CONFLICT, 'campaign_id_conflict', 'campaign'),
                         NULL
                     ),
                     IFF(
@@ -207,7 +285,7 @@ MAPPED AS (
         -- sent
         NULL::VARCHAR AS OWNINGTEAM
     FROM RAW.RAISERS_EDGE.VW_ODS_T_EVENTS AS E
-    LEFT JOIN INTEGRATION_DB.DYNAMICS.VW_D365_CAMPAIGN AS C
+    LEFT JOIN CAMPAIGN_LINKS AS C
         ON E.CAMPAIGNCODE = C.RE_CAMPAIGN_ID
     LEFT JOIN D365_EVENT_TYPES AS T
         ON UPPER(TRIM(E.TYPEDESCRIPTION)) = T.NAME_KEY

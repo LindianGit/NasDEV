@@ -1047,7 +1047,7 @@
             },
             {
                 "name": "FE_EventBatch",
-                "description": "Processes DEV Event requests sequentially. A live Event code check precedes each create; failures require reconciliation before another run.",
+                "description": "Processes up to five DEV Event requests concurrently. A live Event code check precedes each create; failures require reconciliation before another run.",
                 "type": "ForEach",
                 "dependsOn": [
                     {
@@ -1063,7 +1063,8 @@
                         "value": "@if(equals(pipeline().parameters.PipelineId, 'D365_EVENT_BATCH'), activity('LKP_GetRequests').output.value, json('[]'))",
                         "type": "Expression"
                     },
-                    "isSequential": true,
+                    "isSequential": false,
+                    "batchCount": 5,
                     "activities": [
                         {
                             "name": "WEB_EventPreflight",
@@ -1133,9 +1134,46 @@
                                 ],
                                 "ifTrueActivities": [
                                     {
+                                        "name": "SCR_StartEvent",
+                                        "description": "Records the Event create attempt before posting to Dynamics.",
+                                        "type": "Script",
+                                        "dependsOn": [],
+                                        "policy": {
+                                            "timeout": "0.00:05:00",
+                                            "retry": 0,
+                                            "retryIntervalInSeconds": 30,
+                                            "secureOutput": false,
+                                            "secureInput": false
+                                        },
+                                        "userProperties": [],
+                                        "linkedServiceName": {
+                                            "referenceName": "LS_Snowflake",
+                                            "type": "LinkedServiceReference"
+                                        },
+                                        "typeProperties": {
+                                            "scripts": [
+                                                {
+                                                    "type": "NonQuery",
+                                                    "text": {
+                                                        "value": "CALL MDM_DB.GOLD.SP_START_EVENT_FULL_DEV('@{item().RE_EVENT_ID}', '@{item().PLANNED_D365_GUID}', '@{item().PAYLOAD_MD5}', '@{pipeline().RunId}');",
+                                                        "type": "Expression"
+                                                    }
+                                                }
+                                            ],
+                                            "scriptBlockExecutionTimeout": "02:00:00"
+                                        }
+                                    },
+                                    {
                                         "name": "WEB_EventPost",
                                         "type": "WebActivity",
-                                        "dependsOn": [],
+                                        "dependsOn": [
+                                            {
+                                                "activity": "SCR_StartEvent",
+                                                "dependencyConditions": [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        ],
                                         "policy": {
                                             "timeout": "0.00:02:00",
                                             "retry": 0,
@@ -1199,7 +1237,7 @@
                                                 {
                                                     "type": "NonQuery",
                                                     "text": {
-                                                        "value": "@concat('CALL MDM_DB.GOLD.SP_CAPTURE_EVENT_D365_ID_DEV(''', replace(string(item().RE_EVENT_ID), '''', ''''''), ''', IFF(LOWER(''', replace(string(activity('WEB_EventPost').output['msnfp_eventid']), '''', ''''''), ''') = LOWER(''', replace(string(item().PLANNED_D365_GUID), '''', ''''''), '''), ''', replace(string(activity('WEB_EventPost').output['msnfp_eventid']), '''', ''''''), ''', NULL));')",
+                                                        "value": "@concat('CALL MDM_DB.GOLD.SP_CAPTURE_EVENT_FULL_DEV(''', replace(string(item().RE_EVENT_ID), '''', ''''''), ''', IFF(LOWER(''', replace(string(activity('WEB_EventPost').output['msnfp_eventid']), '''', ''''''), ''') = LOWER(''', replace(string(item().PLANNED_D365_GUID), '''', ''''''), '''), ''', replace(string(activity('WEB_EventPost').output['msnfp_eventid']), '''', ''''''), ''', NULL), ''', replace(string(pipeline().RunId), '''', ''''''), ''');')",
                                                         "type": "Expression"
                                                     }
                                                 }
