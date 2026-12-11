@@ -7,6 +7,13 @@ I used this approach when converting migration pilots to full loads:
   revisit them later without delaying the load.
 - Reuse established evidence. Do not repeat checks unless something has
   changed or the check is needed for a safe, correct load.
+- Do not add checks merely for completeness or to demonstrate activity.
+  Repeat a check only when it is changed, prerequisite, or required to
+  confirm a load decision or reconcile an uncertain result.
+- For a new object, use the minimum evidence set: source scope and
+  eligibility; unique identity and target duplicates; parent/dependency
+  coverage; approved payload fields; bounded partial-load proof; tracking;
+  reconciliation; and exception/uncertain-POST handling.
 - Check the load scope and protect against duplicates. Load safe candidates;
   review identity conflicts separately.
 - Track the records created in Dynamics, including their source ID, Dynamics ID

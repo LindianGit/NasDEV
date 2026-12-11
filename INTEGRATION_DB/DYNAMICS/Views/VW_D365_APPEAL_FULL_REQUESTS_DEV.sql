@@ -1,0 +1,61 @@
+CREATE OR REPLACE VIEW INTEGRATION_DB.DYNAMICS.VW_D365_APPEAL_FULL_REQUESTS_DEV COPY GRANTS AS
+
+-- DEV candidates only. The dispatcher bounds the batch and checks each live
+-- identity and parent before creating. This view does not dispatch.
+WITH CANDIDATES AS (
+    SELECT
+        P.*,
+        LOWER(UUID_STRING(
+            '6ba7b810-9dad-11d1-80b4-00c04fd430c8',
+            'nas:dev:raisers_edge:appeal:' || TO_VARCHAR(P.RE_APPEAL_ID)
+        )) AS PLANNED_D365_GUID
+    FROM INTEGRATION_DB.DYNAMICS.VW_D365_APPEAL_FULL_PREVIEW_DEV P
+    WHERE P.PREVIEW_ACTION = 'CREATE_CANDIDATE'
+)
+SELECT
+    'D365_APPEAL_FULL_DEV' AS PIPELINE_ID,
+    M.SOURCE_INSTANCE,
+    'APPEAL' AS ENTITY_ID,
+    C.GOLDEN_RECORD_ID,
+    C.PLANNED_D365_GUID AS TARGET_GUID,
+    'POST' AS HTTP_METHOD,
+    M.API_BASE_URL || '/msnfp_appeals' AS REQUEST_URL,
+    -- Future mappings belong in VW_D365_MSNFP_APPEAL as documented there.
+    -- The preview passes agreed fields through and removes deferred fields;
+    -- add only the planned Dynamics primary ID to that payload here.
+    OBJECT_INSERT(
+        C.DRAFT_PAYLOAD, 'msnfp_appealid', C.PLANNED_D365_GUID, TRUE
+    ) AS REQUEST_BODY,
+    M.AUTH_METHOD,
+    M.AUTH_CONFIG,
+    MD5(TO_VARCHAR(OBJECT_INSERT(
+        C.DRAFT_PAYLOAD, 'msnfp_appealid', C.PLANNED_D365_GUID, TRUE
+    ))) AS PAYLOAD_MD5,
+    C.RE_APPEAL_ID,
+    C.RE_CAMPAIGN_ID,
+    C.CAMPAIGN_D365_ID
+FROM CANDIDATES C
+CROSS JOIN AUDIT_DB.CONFIG.PIPELINE_METADATA M
+WHERE M.PIPELINE_ID = 'D365_WRITEBACK'
+  AND M.SOURCE_INSTANCE = 'SNOWFLAKE_DEV'
+  AND M.ENTITY_ID = 'CAMPAIGN'
+  AND M.API_BASE_URL = 'https://nasdatamig.crm11.dynamics.com/api/data/v9.2'
+  AND NOT EXISTS (
+      SELECT 1
+      FROM MDM_DB.GOLD.APPEAL_FULL_TRACKING_DEV T
+      WHERE T.RE_APPEAL_ID = C.RE_APPEAL_ID
+         OR LOWER(TRIM(T.D365_GUID)) = C.PLANNED_D365_GUID
+  )
+  AND NOT EXISTS (
+      SELECT 1
+      FROM MDM_DB.GOLD.XREF X
+      WHERE X.SOURCE_SYSTEM = 'DYNAMICS'
+        AND X.GOLDEN_RECORD_ID LIKE 'APPEAL:%'
+        AND LOWER(TRIM(X.SOURCE_RECORD_ID)) = C.PLANNED_D365_GUID
+  )
+  AND NOT EXISTS (
+      SELECT 1
+      FROM RAW.DYNAMICS.VW_ODS_MSNFP_APPEALS D
+      WHERE LOWER(TRIM(D.MSNFP_APPEALID)) = C.PLANNED_D365_GUID
+  )
+QUALIFY COUNT(*) OVER (PARTITION BY C.RE_APPEAL_ID) = 1;

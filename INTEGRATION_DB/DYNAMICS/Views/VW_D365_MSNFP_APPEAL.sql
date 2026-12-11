@@ -28,12 +28,91 @@ D365_APPEALS AS (
     GROUP BY TRIM(MHA_SOURCEID)
 ),
 
+CAMPAIGN_XREF AS (
+    SELECT
+        GOLDEN_RECORD_ID,
+        COUNT(*) AS XREF_ROWS,
+        COUNT_IF(LINKED_BY = 'CAMPAIGN_FULL_DEV') AS OWNED_XREF_ROWS,
+        MIN(LOWER(NULLIF(TRIM(SOURCE_RECORD_ID), ''))) AS D365_GUID
+    FROM MDM_DB.GOLD.XREF
+    WHERE SOURCE_SYSTEM = 'DYNAMICS'
+      AND GOLDEN_RECORD_ID LIKE 'CAMPAIGN:%'
+    GROUP BY GOLDEN_RECORD_ID
+),
+
+CAMPAIGN_XREF_TARGETS AS (
+    SELECT
+        LOWER(NULLIF(TRIM(SOURCE_RECORD_ID), '')) AS D365_GUID,
+        COUNT(DISTINCT GOLDEN_RECORD_ID) AS SOURCE_KEYS
+    FROM MDM_DB.GOLD.XREF
+    WHERE SOURCE_SYSTEM = 'DYNAMICS'
+      AND GOLDEN_RECORD_ID LIKE 'CAMPAIGN:%'
+    GROUP BY LOWER(NULLIF(TRIM(SOURCE_RECORD_ID), ''))
+),
+
+CAPTURED_CAMPAIGNS AS (
+    SELECT
+        T.RE_CAMPAIGN_ID,
+        LOWER(TRIM(T.D365_GUID)) AS D365_GUID,
+        COALESCE(
+            REGEXP_LIKE(
+                LOWER(TRIM(T.D365_GUID)),
+                '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+            )
+            AND LOWER(TRIM(T.D365_GUID)) <> '00000000-0000-0000-0000-000000000000'
+            AND X.XREF_ROWS = 1
+            AND X.OWNED_XREF_ROWS = 1
+            AND X.D365_GUID = LOWER(TRIM(T.D365_GUID))
+            AND XT.SOURCE_KEYS = 1,
+            FALSE
+        ) AS ID_VALID
+    FROM AUDIT_DB.MONITORING.CAMPAIGN_FULL_TRACKING_DEV T
+    LEFT JOIN CAMPAIGN_XREF X
+        ON X.GOLDEN_RECORD_ID = 'CAMPAIGN:' || TO_VARCHAR(T.RE_CAMPAIGN_ID)
+    LEFT JOIN CAMPAIGN_XREF_TARGETS XT
+        ON XT.D365_GUID = LOWER(TRIM(T.D365_GUID))
+    WHERE T.STATUS = 'CREATED'
+),
+
+CAMPAIGN_LINKS AS (
+    SELECT
+        C.RE_CAMPAIGN_ID,
+        IFF(
+            T.RE_CAMPAIGN_ID IS NOT NULL
+            AND (
+                NOT T.ID_VALID
+                OR (
+                    C.D365_ID IS NOT NULL
+                    AND LOWER(TRIM(C.D365_ID)) <> T.D365_GUID
+                )
+            ),
+            TRUE,
+            FALSE
+        ) AS ID_CONFLICT,
+        IFF(
+            T.RE_CAMPAIGN_ID IS NOT NULL
+            AND (
+                NOT T.ID_VALID
+                OR (
+                    C.D365_ID IS NOT NULL
+                    AND LOWER(TRIM(C.D365_ID)) <> T.D365_GUID
+                )
+            ),
+            NULL,
+            COALESCE(C.D365_ID, T.D365_GUID)
+        ) AS D365_ID
+    FROM INTEGRATION_DB.DYNAMICS.VW_D365_CAMPAIGN C
+    LEFT JOIN CAPTURED_CAMPAIGNS T
+        ON T.RE_CAMPAIGN_ID = C.RE_CAMPAIGN_ID
+),
+
 CAMPAIGNS AS (
     SELECT
         RE_CAMPAIGN_ID,
         COUNT(*) AS CAMPAIGN_ROWS,
+        COUNT_IF(ID_CONFLICT) > 0 AS ID_CONFLICT,
         MIN(NULLIF(TRIM(D365_ID), '')) AS D365_ID
-    FROM INTEGRATION_DB.DYNAMICS.VW_D365_CAMPAIGN
+    FROM CAMPAIGN_LINKS
     GROUP BY RE_CAMPAIGN_ID
 ),
 
@@ -49,14 +128,21 @@ GATES AS (
       AND ROW_CONDITION_KEY IS NULL
 ),
 
--- Replace these placeholders only when the mappings and safety rules
--- have been agreed and implemented.
+-- To add a missing mapping once its source and target are confirmed:
+-- 1. Add the source expression inside the BUSINESS_MAPPINGS SELECT below,
+--    after A.*, for example:
+--        NULLIF(TRIM(A.NOTES), '') AS EXAMPLE_FIELD,
+-- 2. Add A.EXAMPLE_FIELD to the MAPPED SELECT below.
+-- 3. Add 'actual_dynamics_field_name', EXAMPLE_FIELD to OBJECT_CONSTRUCT
+--    in the final SELECT. Replace the example with the confirmed target name.
+-- The example is illustrative only; it does not assert a target for NOTES.
+-- Keep the safety placeholders held until their rules are implemented.
 BUSINESS_MAPPINGS AS (
     SELECT
         A.*,
-        NULL::NUMBER(18, 4) AS ESTIMATED_REVENUE,
-        NULL::NUMBER AS APPEAL_STATECODE,
-        NULL::NUMBER AS APPEAL_STATUSCODE,
+        ROUND(A.OVERALLGOAL, 4)::NUMBER(18, 4) AS ESTIMATED_REVENUE,
+        0::NUMBER AS APPEAL_STATECODE,
+        1::NUMBER AS APPEAL_STATUSCODE,
         NULL::BOOLEAN AS NO_EXISTING_APPEAL,
         FALSE AS BUSINESS_MAPPINGS_APPROVED,
         FALSE AS DISPATCH_SAFETY_VERIFIED
@@ -73,6 +159,7 @@ MAPPED AS (
         D.D365_ID,
 
         C.CAMPAIGN_ROWS,
+        C.ID_CONFLICT AS CAMPAIGN_ID_CONFLICT,
         C.D365_ID AS CAMPAIGN_D365_ID,
 
         G.GATE_CODES,
@@ -84,6 +171,7 @@ MAPPED AS (
         A.ESTIMATED_REVENUE,
         A.APPEAL_STATECODE,
         A.APPEAL_STATUSCODE,
+        -- Add A.EXAMPLE_FIELD here for the example mapping above.
         A.NO_EXISTING_APPEAL,
         A.BUSINESS_MAPPINGS_APPROVED,
         A.DISPATCH_SAFETY_VERIFIED
@@ -151,8 +239,15 @@ REASONED AS (
                     ),
 
                     IFF(
+                        CAMPAIGN_ID_CONFLICT,
+                        'CAMPAIGN_ID_CONFLICT',
+                        NULL
+                    ),
+
+                    IFF(
                         RE_CAMPAIGN_ID IS NOT NULL
                         AND COALESCE(CAMPAIGN_ROWS, 0) <= 1
+                        AND NOT COALESCE(CAMPAIGN_ID_CONFLICT, FALSE)
                         AND CAMPAIGN_D365_ID IS NULL,
                         'PARENT_MISSING:campaign',
                         NULL
@@ -249,6 +344,7 @@ SELECT
 
         'msnfp_identifier', MSNFP_IDENTIFIER,
         'msnfp_estimatedrevenue', ESTIMATED_REVENUE,
+        -- Add 'actual_dynamics_field_name', EXAMPLE_FIELD here once confirmed.
         'statecode', APPEAL_STATECODE,
         'statuscode', APPEAL_STATUSCODE
     ) AS PAYLOAD,
