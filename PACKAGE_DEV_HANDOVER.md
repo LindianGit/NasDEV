@@ -2,6 +2,30 @@
 
 ## Status and scope
 
+### Full-load preparation: 11 December 2026
+
+The local [Package full-load preview](INTEGRATION_DB/DYNAMICS/Views/VW_D365_PACKAGE_FULL_PREVIEW_DEV.sql)
+reuses the verified Package pilot fields without changing the existing pilot,
+general Package view or dispatcher. It is read-only and has not yet been
+compiled in DEV. No new Package dispatch is enabled.
+
+Parent Appeal IDs are resolved from the Dynamics extract, XREF and the new
+Appeal tracking ledger, including captured creates not yet in the extract.
+Identity duplicates, invalid IDs, reused target IDs, conflicting captures and
+uncertain tracked Appeals are held. Campaign IDs come through the Appeal
+view's existing validated fallback. Known Package identities are skipped;
+this is not a live check that those Dynamics records still exist.
+Repeated Package codes across Appeals are not treated as unique identities.
+
+Estimated Revenue and Number Solicited remain omitted from the draft, as in
+the pilot; the source values are shown separately for review. In particular,
+RE `NUMBERSOLICITED` is available, so its omission reflects unresolved target
+availability, not a missing source. Any future dispatch requires confirmation
+of these omissions and safe DEV execution. Future mapping insertion points
+and an illustrative example are documented inside the preview.
+
+### Historical pilot
+
 One Raiser’s Edge (RE) Package was created and verified in Dynamics DEV,
 together with its parent Appeal and Campaign. The three IDs were captured
 in Snowflake XREF, and Dynamics readback confirmed the Package's Appeal and
