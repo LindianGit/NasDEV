@@ -45,6 +45,14 @@ IDENTITY_ROWS AS (
         LOWER(NULLIF(TRIM(D365_GUID), '')),
         'TRACKING', STATUS, NULL
     FROM MDM_DB.GOLD.APPEAL_FULL_TRACKING_DEV
+
+    UNION ALL
+
+    SELECT
+        'PACKAGE:' || TO_VARCHAR(RE_PACKAGE_ID),
+        LOWER(NULLIF(TRIM(D365_GUID), '')),
+        'TRACKING', STATUS, NULL
+    FROM MDM_DB.GOLD.PACKAGE_FULL_TRACKING_DEV
 ),
 IDENTITY_TARGETS AS (
     SELECT
@@ -77,7 +85,8 @@ IDENTITIES AS (
             ) > 0 THEN 'TRACKED_CREATE_REQUIRES_RECONCILIATION'
             WHEN COUNT_IF(I.ORIGIN = 'TRACKING') = 1
                 AND COUNT_IF(
-                    I.ORIGIN = 'XREF' AND I.LINKED_BY = 'APPEAL_FULL_DEV'
+                    I.ORIGIN = 'XREF'
+                    AND I.LINKED_BY = SPLIT_PART(I.SOURCE_KEY, ':', 1) || '_FULL_DEV'
                 ) <> 1 THEN 'TRACKING_XREF_CONFLICT'
             ELSE NULL
         END AS HOLD_REASON
@@ -112,15 +121,13 @@ GATES AS (
       AND IS_OPEN
       AND ROW_CONDITION_KEY IS NULL
 ),
--- Add future confirmed mappings inside this BUSINESS_MAPPINGS SELECT after P.*.
--- Example source expression: NULLIF(TRIM(P.NOTES), '') AS EXAMPLE_FIELD.
--- CHECKED carries B.* through to the final SELECT. Add the confirmed target
--- and EXAMPLE_FIELD to OBJECT_CONSTRUCT there, e.g.
--- 'actual_dynamics_field_name', EXAMPLE_FIELD.
--- The example does not assert that a Dynamics target for NOTES exists.
 BUSINESS_MAPPINGS AS (
     SELECT
         P.*,
+        -- NEW MAPPING - STEP 1: replace RE_SOURCE_COLUMN with a confirmed RE
+        -- text column, then remove the leading "--" from the SQL line below.
+        -- Keep the comma. Use a confirmed conversion for non-text fields.
+        -- NULLIF(TRIM(P.RE_SOURCE_COLUMN), '') AS NEW_FIELD_VALUE,
         TO_VARCHAR(P.ID) AS SOURCE_ID,
         NULLIF(TRIM(P.PACKAGEREF), '') AS PACKAGE_CODE,
         NULLIF(TRIM(P.DESCRIPTION), '') AS PACKAGE_NAME
@@ -186,6 +193,8 @@ SELECT
     RE_CAMPAIGN_ID,
     PACKAGE_CODE,
     PACKAGE_NAME,
+    -- OPTIONAL: uncomment to show the new value as a preview result column.
+    -- NEW_FIELD_VALUE,
     GOLDEN_RECORD_ID,
     D365_ID,
     APPEAL_D365_ID,
@@ -203,9 +212,13 @@ SELECT
         'msnfp_expectedrevenue: source/currency rule not confirmed; omitted from draft',
         'mhnas_numbersolicited: RE source available; target availability not confirmed; omitted from draft'
     ) AS UNMAPPED_FIELDS,
-    -- Add confirmed target/value pairs here after defining the source expression
-    -- in BUSINESS_MAPPINGS above; do not use placeholder Dynamics field names.
     OBJECT_CONSTRUCT(
+        -- NEW MAPPING - STEP 2: replace the quoted target with the confirmed
+        -- Dynamics logical name, then uncomment the SQL line below.
+        -- NEW_FIELD_VALUE must match the alias in STEP 1. Keep the comma.
+        -- 'confirmed_dynamics_logical_name', NEW_FIELD_VALUE,
+        -- Complete BOTH steps; leave these placeholders commented until agreed.
+        -- This payload flows into the request body and its hash automatically.
         'mha_source', 'Raisers Edge',
         'mha_sourceid', SOURCE_ID,
         'mhnas_packagecode', PACKAGE_CODE,

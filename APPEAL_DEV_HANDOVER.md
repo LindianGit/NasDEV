@@ -85,6 +85,36 @@ and 10 `LOGGED_SUCCESS` (HTTP 201 with no error code). Together with Appeal
 field-by-field acceptance of every record or evidence of elapsed runtime.
 Existing routes remain unchanged.
 
+### Targeting one parent Appeal for a Package
+
+The local dispatcher adds optional integer parameter `AppealSourceId`, default
+`0` (existing bounded-batch selection). A positive value filters the Appeal
+request lookup before counting and limiting rows. Targeted mode requires
+`TestRowsPerCombo=1` and exactly one eligible request; negative IDs, missing
+requests and duplicate requests fail validation before dispatch. Existing live
+parent/duplicate checks, tracking, capture and other object routes are unchanged.
+The user applied the change and reported a successful targeted run.
+
+The user supplied Package 79, `Jordan 2009 Trek`, linked to eligible Appeal
+1513, `Own Place Trek 2009`, and resolved Campaign 33. To target only this
+parent in DEV, use:
+
+| Parameter | Value |
+|---|---|
+| `PipelineId` | `D365_APPEAL_FULL_DEV` |
+| `SourceInstance` | `SNOWFLAKE_DEV` |
+| `EntityId` | `APPEAL` |
+| `TestRowsPerCombo` | `1` |
+| `AppealSourceId` | `1513` |
+| `AllowCampaignFullLoad` | `false` |
+
+This prepares a one-parent load, not a full Appeal population run or a Package
+create. After the successful targeted run, the user supplied Package preview
+evidence resolving Appeal 1513 to
+`bea19b1b-782d-5ea6-95dd-d1872e4f95d1`, with Package 79 now a create candidate
+and no hold reason. This is not a full Appeal population run. Reset
+`AppealSourceId` to `0` for subsequent ordinary bounded Appeal batches.
+
 Failed or uncertain creates remain tracked and must be reconciled, not retried
 by clearing the ledger. This is a bounded partial-load batch, not an
 uncapped Appeal full load. Estimated Revenue remains omitted.

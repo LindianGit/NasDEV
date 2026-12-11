@@ -5,9 +5,11 @@
 ### Full-load preparation: 11 December 2026
 
 The local [Package full-load preview](INTEGRATION_DB/DYNAMICS/Views/VW_D365_PACKAGE_FULL_PREVIEW_DEV.sql)
-reuses the verified Package pilot fields without changing the existing pilot,
-general Package view or dispatcher. It is read-only and has not yet been
-compiled in DEV. No new Package dispatch is enabled.
+reuses the verified Package pilot fields without changing the existing pilot
+or general Package view. The user compiled the preview in DEV and reported
+3,503 missing-Appeal holds, three missing-Campaign holds and one known Package
+identity skipped. Package 79 has since been created and reconciled through
+the tracked route, after loading only its required parent Appeal.
 
 Parent Appeal IDs are resolved from the Dynamics extract, XREF and the new
 Appeal tracking ledger, including captured creates not yet in the extract.
@@ -23,6 +25,98 @@ RE `NUMBERSOLICITED` is available, so its omission reflects unresolved target
 availability, not a missing source. Any future dispatch requires confirmation
 of these omissions and safe DEV execution. Future mapping insertion points
 and an illustrative example are documented inside the preview.
+
+### Targeted tracked Package route
+
+The user chose not to run the full Appeal population. A read-only join found
+Package 79, `Jordan 2009 Trek`, requiring Appeal 1513, `Own Place Trek 2009`,
+and Campaign 33. The targeted Appeal dispatcher run succeeded. The subsequent
+Package preview returned `CREATE_CANDIDATE`, no hold reason, and Appeal ID
+`bea19b1b-782d-5ea6-95dd-d1872e4f95d1`. This resolves the parent dependency
+without requiring a full Appeal run.
+
+The local `D365_PACKAGE_FULL_DEV` route now requires an explicit positive
+`PackageSourceId`, `TestRowsPerCombo=1`, DEV/PACKAGE parameters and exactly
+one eligible request. The default Package ID of zero does not select a row.
+It checks the live Campaign, live Appeal and the Appeal's Campaign lookup,
+then searches live Packages by RE source ID or planned Dynamics ID. Only
+after these checks does it start tracking, POST without retries, capture the
+returned ID and log success. Existing object routes and capture are preserved.
+
+The new hybrid ledger enforces unique source and Dynamics IDs. Start rechecks
+the current request and payload hash; capture requires the same source, run
+and planned/returned ID, and transactionally writes XREF and `CREATED`.
+The preview now includes Package tracking, holding uncertain creates and
+requiring the correct capture XREF for completed tracked creates. Never clear
+tracking or retry an uncertain create; reconcile it first. Run one writer only.
+Estimated Revenue and Number Solicited remain omitted, as in the draft/pilot.
+
+The user compiled all four SQL scripts below in **DEV**, validated the updated
+dispatcher in ADF and reported a successful one-record run. The deployment
+order is retained for reference, not as instructions to recreate these objects:
+
+1. [Package tracking table](MDM_DB/GOLD/Tables/PACKAGE_FULL_TRACKING_DEV.sql):
+   create once only; never replace or rerun after creation.
+2. [Updated Package preview](INTEGRATION_DB/DYNAMICS/Views/VW_D365_PACKAGE_FULL_PREVIEW_DEV.sql).
+3. [Package requests](INTEGRATION_DB/DYNAMICS/Views/VW_D365_PACKAGE_FULL_REQUESTS_DEV.sql).
+4. [Package tracking procedures](MDM_DB/GOLD/Procedures/SP_PACKAGE_FULL_TRACKING_DEV.sql):
+   create once; do not recreate Appeal objects.
+5. Apply and validate the [local dispatcher](<ADF Pipeline/Dynamics/PL_D365_DISPATCHREQUESTS.json>)
+   in ADF DEV. Only the user applies ADF changes.
+
+Pre-create request query (historical; do not rerun the create):
+
+```sql
+SELECT RE_PACKAGE_ID, RE_APPEAL_ID, APPEAL_D365_ID, CAMPAIGN_D365_ID,
+       TARGET_GUID, REQUEST_BODY
+FROM INTEGRATION_DB.DYNAMICS.VW_D365_PACKAGE_FULL_REQUESTS_DEV
+WHERE RE_PACKAGE_ID = 79;
+```
+
+Parameters used for the successful one-record DEV test:
+
+| Parameter | Value |
+|---|---|
+| `PipelineId` | `D365_PACKAGE_FULL_DEV` |
+| `SourceInstance` | `SNOWFLAKE_DEV` |
+| `EntityId` | `PACKAGE` |
+| `TestRowsPerCombo` | `1` |
+| `PackageSourceId` | `79` |
+| `AppealSourceId` | `0` (unused by this route) |
+| `AllowCampaignFullLoad` | `false` |
+
+Reconciliation query:
+
+```sql
+SELECT T.RE_PACKAGE_ID, T.D365_GUID, T.RUN_ID, T.STATUS, T.CAPTURED_AT,
+       X.SOURCE_RECORD_ID AS XREF_D365_ID, X.LINKED_BY,
+       W.LAST_HTTP_STATUS, W.LAST_ERROR_CODE
+FROM MDM_DB.GOLD.PACKAGE_FULL_TRACKING_DEV T
+LEFT JOIN MDM_DB.GOLD.XREF X
+    ON X.SOURCE_SYSTEM = 'DYNAMICS'
+   AND X.GOLDEN_RECORD_ID = 'PACKAGE:' || TO_VARCHAR(T.RE_PACKAGE_ID)
+LEFT JOIN AUDIT_DB.MONITORING.D365_WRITEBACK_STATE W
+    ON W.ENTITY_ID = 'PACKAGE'
+   AND W.GOLDEN_RECORD_ID = 'PACKAGE:' || TO_VARCHAR(T.RE_PACKAGE_ID)
+WHERE T.RE_PACKAGE_ID = 79;
+```
+
+The user supplied the following reconciliation:
+
+| Evidence | Result |
+|---|---|
+| RE Package | 79, `Jordan 2009 Trek` |
+| Dynamics ID and matching XREF ID | `0fa4f8f1-5c76-55a0-ad65-6ed2edf8aad5` |
+| Run ID | `1c171421-6f7d-4a46-8087-5c8ed75e0499` |
+| Tracking status | `CREATED` |
+| Last HTTP status | `201` |
+| Last error code | NULL (blank in supplied result) |
+
+This verifies one created, captured and success-logged Package through the
+reusable tracked route. No additional checks are required for that outcome.
+It is not full-population completion, field-by-field acceptance or evidence
+of a multi-record batch. No separate live field readback was supplied for
+Package 79. Do not repeat its create or recreate the tracking ledger.
 
 ### Historical pilot
 
