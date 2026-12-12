@@ -1,9 +1,80 @@
 # Event Participant DEV handover
 
+## Tracked DEV partial load: 12 December 2026
+
+The user selected the pilot status rule for the DEV partial-load design:
+use a uniquely mapped RE `STATUSDESCRIPTION` first, then a uniquely mapped
+`PARTICIPATIONDESCRIPTION` if status has no mapping. Ambiguous or unmapped
+results remain held. The central status gate and status mapping view are not
+changed; this is not approval of unresolved status values or proposal rules.
+
+The user chose to defer participant attributes for now, including dietary
+and access requirements and Event Estimated Income. No individual sensitive
+attribute values were requested or displayed. The DEV batch cap is 10.
+
+The revised DEV preview reported three create candidates, 744 Contact
+ambiguity holds, 15 customer XREF holds, 526,061 unresolved Event holds and
+one known identity. These are pre-batch counts. The
+[full preview](INTEGRATION_DB/DYNAMICS/Views/VW_D365_EVENTPARTICIPANT_FULL_PREVIEW_DEV.sql)
+requires the tracking table and includes tracking and Event identity checks.
+
+The partial-load design comprises the
+[one-time ledger](MDM_DB/GOLD/Tables/EVENTPARTICIPANT_FULL_TRACKING_DEV.sql),
+the revised preview, the
+[request view](INTEGRATION_DB/DYNAMICS/Views/VW_D365_EVENTPARTICIPANT_FULL_REQUESTS_DEV.sql),
+the [start and capture procedures](MDM_DB/GOLD/Procedures/SP_EVENTPARTICIPANT_FULL_TRACKING_DEV.sql),
+and a separate local dispatcher route. The preview remains read-only.
+The request uses the pilot fields, with commented SQL placeholders for future
+mappings. Existing valid XREFs are skipped and uncertain identities held.
+The fixed pilot restrictions remain unchanged.
+
+The route accepts `D365_EVENTPARTICIPANT_FULL_DEV`,
+`SNOWFLAKE_DEV`, `EVENTPARTICIPANT`, and `TestRowsPerCombo` from 1 to 10.
+It processes sequentially, checks the live Event, active Contact, and
+participant source ID, then records STARTED before a no-retry POST. Dynamics
+generates the participant ID; capture writes it to XREF and the ledger.
+Only one writer should run. After any failure, reconcile the entire batch
+before another run: later ForEach iterations can still execute. Do not clear
+tracking or repeat an uncertain POST.
+
+The user applied the updated dispatcher in ADF DEV and ran the route with
+`TestRowsPerCombo = 3`. The supplied reconciliation for run
+`a861fc69-1f82-4e5d-a580-415b220a4ff6` showed three `CREATED` rows, each
+with matching tracking and XREF GUIDs, HTTP 201 and no error code:
+
+| RE participant ID | Dynamics and XREF ID |
+|---:|---|
+| 10726 | `d62214f2-54f6-f111-a2d0-70a8a575b39d` |
+| 131632 | `de594b31-55f6-f111-a2d0-7c1e5202a949` |
+| 131636 | `99643a69-55f6-f111-a2d0-7c1e5202a949` |
+
+This confirms three tracked creates in addition to the earlier pilot, not a
+full-population load or an independent field/lookup readback for these three.
+Do not rerun this batch or replace or clear the existing ledger.
+
+## Partial-load mappings
+
+| RE source | Snowflake mapping | Dynamics field | Workbook guidance |
+|---|---|---|---|
+| None | Constant `RE` | `mha_source` | Set to RE; required for migration. |
+| Event Participant `ID` | Convert ID to text | `mha_sourceid` | Participant ID; required for migration. |
+| Event Participant `EVENTID` | Resolve to a unique Dynamics Event ID | `msnfp_EventId` | Event lookup; required for migration. |
+| Event Participant `CONSTITUENTID` | Resolve to a unique eligible Dynamics Contact | `msnfp_CustomerId` | Constituent ID; review whether guests need upgrading. Required for migration. |
+| `STATUSDESCRIPTION`; fallback `PARTICIPATIONDESCRIPTION` | Apply the approved DEV status precedence and require a unique mapping | `statuscode` | Participation is listed as the source; map RE statuses to the condensed Dynamics list. Required for migration. |
+| Derived from participant status | Resolve the state from Dynamics status metadata | `statecode` | Required for migration; workbook notes a post-load mapping routine. |
+| Event Participant `DATEADDED` | Convert to a date when available | `overriddencreatedon` | Date added; date-only. Required for migration. |
+| None | Capture the server-generated ID after creation; do not send it | `msnfp_eventpackageid` | Unique identifier; required for migration, with no RE source specified. |
+
+Dietary and access requirements and Event Estimated Income were deferred.
+Identifier, participant date and Appeal/Campaign/Package mappings remain
+unconfirmed and are not sent. Other workbook fields omitted from the pilot
+are described below; the partial load is not mapping-complete.
+
 ## Status and scope
 
-This handover records a one-row Event Participant pilot in Dynamics 365 DEV.
-It is **not** approval or readiness evidence for a full load. All further
+This handover records a one-row pilot and three tracked Event Participant
+creates in Dynamics 365 DEV. It is **not** approval or readiness evidence for
+a full-population load. All further
 profiling, changes, and dispatches remain DEV-only until the business signs off
 on scope and mappings.
 
@@ -11,7 +82,7 @@ The Raiser’s Edge Event Participant is represented in Dynamics by the
 **Event Participant** table (`msnfp_eventpackage`; entity set
 `msnfp_eventpackages`).
 
-## Completed
+## Historical pilot
 
 1. Identified RE participant `115847` as the pilot candidate. It belongs to
    RE Event `1004` and constituent `558745`; the source status is `Accepted`
@@ -43,7 +114,7 @@ The Raiser’s Edge Event Participant is represented in Dynamics by the
      `mha_source = RE`, `mha_sourceid = 115847`, `statecode = 0`, and
      `statuscode = 844060001`.
 
-This verifies the create and identity capture for one row. The readback so far
+The pilot verified the create and identity capture for one row. Its readback
 did not include the Event and Contact lookups, so verify those bindings as
 part of pilot acceptance.
 
@@ -116,18 +187,11 @@ authoritative project mapping before full-load design.
    mapping, business rule, target dependency, or approved exclusion before
    building the full request. Do not silently treat an omitted field as
    optional merely because Dataverse accepted the pilot without it.
-5. **Build a separate full-load preview and request view.** Remove the
-   single-record restrictions only in a new full-load design. Retain
-   per-record hold reasons, source uniqueness, idempotency checks, target
-   duplicate checks, XREF conflict checks, and payload validation. Use a
-   distinct pipeline ID and ensure the request view only returns approved,
-   eligible rows.
-6. **Design controlled batch execution.** The current pilot is one row. The
-   dispatcher’s generic `TestRowsPerCombo = 0` path does not provide a
-   participant-specific full-load cap. Add explicit bounded batch behavior,
-   ordering, restart/reconciliation procedure, and concurrency controls before
-   scaling. Start with small DEV batches and review every failed or uncertain
-   POST before retrying.
+5. **Review remaining holds and mappings.** The separate partial-load route
+   does not remove the one-record restrictions from the proven pilot.
+6. **Plan scaling when requested.** The DEV route is capped at 10. Review
+   available parent coverage and reconcile every failed or uncertain POST
+   before another batch.
 7. **Agree ongoing behavior and sign-off.** Decide whether this is a one-time
    migration or an ongoing sync, how source corrections/deletions are handled,
    and who accepts the final reconciliation. The XREF and writeback audit prove

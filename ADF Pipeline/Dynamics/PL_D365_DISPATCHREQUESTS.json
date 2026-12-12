@@ -4,6 +4,336 @@
         "description": "Child pipeline called by PL_D365_Writeback once per entity. Reads pending requests from VW_D365_REQUESTS and dispatches each to the Dataverse Web API. Authenticates via the factory managed identity (Application User in D365) -- no OAuth token is required or passed in. A successful POST's GUID is captured before being logged as a success: the DEV Enquiry, Donor Commitment, Address Change, Consent, Postcode, Exclusion List, Direct Debit recovery, Direct Debit link and Payment Method tests use isolated tracking; other routes use XREF. A capture failure is logged as XREF_CAPTURE_FAILED, never a plain success. Every outcome is logged via SP_D365_LOG_RESPONSE, including a best-effort parse of the real HTTP status out of a failed WebActivity error message.",
         "activities": [
             {
+                "name": "IF_EventParticipantPartialLoad",
+                "description": "Prepares a bounded DEV Event Participant batch of 1 to 10.",
+                "type": "IfCondition",
+                "dependsOn": [],
+                "typeProperties": {
+                    "expression": {
+                        "value": "@equals(pipeline().parameters.PipelineId, 'D365_EVENTPARTICIPANT_FULL_DEV')",
+                        "type": "Expression"
+                    },
+                    "ifTrueActivities": [
+                        {
+                            "name": "LKP_EventParticipantPartialRequests",
+                            "type": "Lookup",
+                            "dependsOn": [],
+                            "policy": {
+                                "timeout": "0.00:10:00", "retry": 0,
+                                "secureInput": true, "secureOutput": true
+                            },
+                            "typeProperties": {
+                                "source": {
+                                    "type": "SnowflakeV2Source",
+                                    "query": {
+                                        "value": "SELECT RE_EVENT_PARTICIPANT_ID, RE_EVENT_ID, RE_EVENT_REF, D365_EVENT_ID, D365_CONTACT_ID, REQUEST_URL, REQUEST_BODY, PAYLOAD_MD5, GOLDEN_RECORD_ID, COUNT(*) OVER () AS READY_REQUEST_COUNT FROM INTEGRATION_DB.DYNAMICS.VW_D365_EVENTPARTICIPANT_FULL_REQUESTS_DEV QUALIFY ROW_NUMBER() OVER (ORDER BY RE_EVENT_PARTICIPANT_ID) <= @{if(and(greater(pipeline().parameters.TestRowsPerCombo, 0), lessOrEquals(pipeline().parameters.TestRowsPerCombo, 10)), string(pipeline().parameters.TestRowsPerCombo), '1')}",
+                                        "type": "Expression"
+                                    },
+                                    "exportSettings": { "type": "SnowflakeExportCopyCommand" },
+                                    "treatDecimalAsString": true
+                                },
+                                "dataset": { "referenceName": "DS_Snowflake_Metadata", "type": "DatasetReference" },
+                                "firstRowOnly": false
+                            }
+                        },
+                        {
+                            "name": "SCR_ValidateEventParticipantPartialRequests",
+                            "type": "Script",
+                            "dependsOn": [
+                                { "activity": "LKP_EventParticipantPartialRequests", "dependencyConditions": ["Succeeded"] }
+                            ],
+                            "policy": {
+                                "timeout": "0.00:05:00", "retry": 0,
+                                "secureInput": true, "secureOutput": true
+                            },
+                            "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                            "typeProperties": {
+                                "scripts": [
+                                    {
+                                        "type": "NonQuery",
+                                        "text": {
+                                            "value": "EXECUTE IMMEDIATE $$ DECLARE INVALID_REQUEST EXCEPTION (-20001, 'Event Participant batch requires DEV/EVENTPARTICIPANT, TestRowsPerCombo from 1 to 10, and a nonempty complete bounded lookup.'); BEGIN IF (@{if(and(equals(pipeline().parameters.SourceInstance, 'SNOWFLAKE_DEV'), and(equals(pipeline().parameters.EntityId, 'EVENTPARTICIPANT'), and(greater(pipeline().parameters.TestRowsPerCombo, 0), lessOrEquals(pipeline().parameters.TestRowsPerCombo, 10)))), '1', '0')} <> 1 OR @{length(activity('LKP_EventParticipantPartialRequests').output.value)} = 0 OR @{length(activity('LKP_EventParticipantPartialRequests').output.value)} <> LEAST(@{if(empty(activity('LKP_EventParticipantPartialRequests').output.value), '0', string(first(activity('LKP_EventParticipantPartialRequests').output.value).READY_REQUEST_COUNT))}, @{pipeline().parameters.TestRowsPerCombo})) THEN RAISE INVALID_REQUEST; END IF; END; $$;",
+                                            "type": "Expression"
+                                        }
+                                    }
+                                ],
+                                "scriptBlockExecutionTimeout": "00:05:00"
+                            }
+                        },
+                        {
+                            "name": "SET_EventParticipantPartialRequests",
+                            "type": "SetVariable",
+                            "dependsOn": [
+                                { "activity": "SCR_ValidateEventParticipantPartialRequests", "dependencyConditions": ["Succeeded"] }
+                            ],
+                            "typeProperties": {
+                                "variableName": "eventparticipant_requests",
+                                "value": {
+                                    "value": "@activity('LKP_EventParticipantPartialRequests').output.value",
+                                    "type": "Expression"
+                                }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "name": "FE_EventParticipantPartialRequests",
+                "description": "Sequential tracked participant creates. Reconcile the entire batch after any failure before another run.",
+                "type": "ForEach",
+                "dependsOn": [
+                    { "activity": "IF_EventParticipantPartialLoad", "dependencyConditions": ["Succeeded"] }
+                ],
+                "typeProperties": {
+                    "items": {
+                        "value": "@if(equals(pipeline().parameters.PipelineId, 'D365_EVENTPARTICIPANT_FULL_DEV'), variables('eventparticipant_requests'), json('[]'))",
+                        "type": "Expression"
+                    },
+                    "isSequential": true,
+                    "activities": [
+                        {
+                            "name": "WEB_EventParticipantPartialEvent",
+                            "type": "WebActivity",
+                            "dependsOn": [],
+                            "policy": {
+                                "timeout": "0.00:02:00", "retry": 0,
+                                "secureInput": true, "secureOutput": true
+                            },
+                            "typeProperties": {
+                                "method": "GET",
+                                "headers": { "Accept": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0" },
+                                "url": {
+                                    "value": "@concat('https://nasdatamig.crm11.dynamics.com/api/data/v9.2/msnfp_events(', item().D365_EVENT_ID, ')?$select=msnfp_eventid,mha_eventcode')",
+                                    "type": "Expression"
+                                },
+                                "authentication": {
+                                    "resource": "https://nasdatamig.crm11.dynamics.com",
+                                    "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" }
+                                }
+                            }
+                        },
+                        {
+                            "name": "WEB_EventParticipantPartialContact",
+                            "type": "WebActivity",
+                            "dependsOn": [],
+                            "policy": {
+                                "timeout": "0.00:02:00", "retry": 0,
+                                "secureInput": true, "secureOutput": true
+                            },
+                            "typeProperties": {
+                                "method": "GET",
+                                "headers": { "Accept": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0" },
+                                "url": {
+                                    "value": "@concat('https://nasdatamig.crm11.dynamics.com/api/data/v9.2/contacts(', item().D365_CONTACT_ID, ')?$select=contactid,statecode')",
+                                    "type": "Expression"
+                                },
+                                "authentication": {
+                                    "resource": "https://nasdatamig.crm11.dynamics.com",
+                                    "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" }
+                                }
+                            }
+                        },
+                        {
+                            "name": "WEB_EventParticipantPartialPreflight",
+                            "type": "WebActivity",
+                            "dependsOn": [
+                                { "activity": "WEB_EventParticipantPartialEvent", "dependencyConditions": ["Succeeded"] },
+                                { "activity": "WEB_EventParticipantPartialContact", "dependencyConditions": ["Succeeded"] }
+                            ],
+                            "policy": {
+                                "timeout": "0.00:02:00", "retry": 0,
+                                "secureInput": true, "secureOutput": true
+                            },
+                            "typeProperties": {
+                                "method": "GET",
+                                "headers": { "Accept": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0" },
+                                "url": {
+                                    "value": "@concat(item().REQUEST_URL, '?$select=msnfp_eventpackageid&$top=2&$filter=', uriComponent(concat('mha_sourceid eq ''', string(item().RE_EVENT_PARTICIPANT_ID), '''')))",
+                                    "type": "Expression"
+                                },
+                                "authentication": {
+                                    "resource": "https://nasdatamig.crm11.dynamics.com",
+                                    "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" }
+                                }
+                            }
+                        },
+                        {
+                            "name": "SCR_StartEventParticipantPartial",
+                            "type": "Script",
+                            "dependsOn": [
+                                { "activity": "WEB_EventParticipantPartialPreflight", "dependencyConditions": ["Succeeded"] }
+                            ],
+                            "policy": {
+                                "timeout": "0.00:05:00", "retry": 0,
+                                "secureInput": true, "secureOutput": true
+                            },
+                            "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                            "typeProperties": {
+                                "scripts": [
+                                    {
+                                        "type": "NonQuery",
+                                        "text": {
+                                            "value": "EXECUTE IMMEDIATE $$ DECLARE LIVE_CONFLICT EXCEPTION (-20001, 'Participant already exists or Event/active Contact does not match. No create permitted.'); BEGIN IF (@{length(activity('WEB_EventParticipantPartialPreflight').output.value)} <> 0 OR @{if(and(and(equals(toLower(string(activity('WEB_EventParticipantPartialEvent').output.msnfp_eventid)), toLower(string(item().D365_EVENT_ID))), equals(toLower(trim(string(activity('WEB_EventParticipantPartialEvent').output.mha_eventcode))), toLower(trim(string(item().RE_EVENT_REF))))), and(equals(toLower(string(activity('WEB_EventParticipantPartialContact').output.contactid)), toLower(string(item().D365_CONTACT_ID))), equals(string(activity('WEB_EventParticipantPartialContact').output.statecode), '0'))), '0', '1')} <> 0) THEN RAISE LIVE_CONFLICT; END IF; END; $$;",
+                                            "type": "Expression"
+                                        }
+                                    },
+                                    {
+                                        "type": "NonQuery",
+                                        "text": {
+                                            "value": "CALL MDM_DB.GOLD.SP_START_EVENTPARTICIPANT_FULL_DEV(@{item().RE_EVENT_PARTICIPANT_ID}, '@{item().PAYLOAD_MD5}', '@{pipeline().RunId}');",
+                                            "type": "Expression"
+                                        }
+                                    }
+                                ],
+                                "scriptBlockExecutionTimeout": "00:05:00"
+                            }
+                        },
+                        {
+                            "name": "WEB_EventParticipantPartialPost",
+                            "type": "WebActivity",
+                            "dependsOn": [
+                                { "activity": "SCR_StartEventParticipantPartial", "dependencyConditions": ["Succeeded"] }
+                            ],
+                            "policy": {
+                                "timeout": "0.00:02:00", "retry": 0,
+                                "secureInput": true, "secureOutput": true
+                            },
+                            "typeProperties": {
+                                "method": "POST",
+                                "headers": {
+                                    "Accept": "application/json", "Content-Type": "application/json",
+                                    "OData-MaxVersion": "4.0", "OData-Version": "4.0", "Prefer": "return=representation"
+                                },
+                                "url": { "value": "@concat(item().REQUEST_URL, '?$select=msnfp_eventpackageid')", "type": "Expression" },
+                                "body": { "value": "@item().REQUEST_BODY", "type": "Expression" },
+                                "authentication": {
+                                    "resource": "https://nasdatamig.crm11.dynamics.com",
+                                    "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" }
+                                }
+                            }
+                        },
+                        {
+                            "name": "SCR_CaptureEventParticipantPartial",
+                            "type": "Script",
+                            "dependsOn": [
+                                { "activity": "WEB_EventParticipantPartialPost", "dependencyConditions": ["Succeeded"] }
+                            ],
+                            "policy": {
+                                "timeout": "0.00:05:00", "retry": 0,
+                                "secureInput": true, "secureOutput": true
+                            },
+                            "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                            "typeProperties": {
+                                "scripts": [
+                                    {
+                                        "type": "NonQuery",
+                                        "text": {
+                                            "value": "CALL MDM_DB.GOLD.SP_CAPTURE_EVENTPARTICIPANT_FULL_DEV(@{item().RE_EVENT_PARTICIPANT_ID}, '@{replace(string(activity('WEB_EventParticipantPartialPost').output.msnfp_eventpackageid), '''', '''''')}', '@{pipeline().RunId}');",
+                                            "type": "Expression"
+                                        }
+                                    }
+                                ],
+                                "scriptBlockExecutionTimeout": "00:05:00"
+                            }
+                        },
+                        {
+                            "name": "SCR_LogEventParticipantPartialSuccess",
+                            "type": "Script",
+                            "dependsOn": [
+                                { "activity": "SCR_CaptureEventParticipantPartial", "dependencyConditions": ["Succeeded"] }
+                            ],
+                            "policy": {
+                                "timeout": "0.00:05:00", "retry": 0,
+                                "secureInput": true, "secureOutput": true
+                            },
+                            "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                            "typeProperties": {
+                                "scripts": [
+                                    {
+                                        "type": "NonQuery",
+                                        "text": {
+                                            "value": "CALL AUDIT_DB.MONITORING.SP_D365_LOG_RESPONSE('@{item().GOLDEN_RECORD_ID}', 'EVENTPARTICIPANT', '@{item().PAYLOAD_MD5}', 201, NULL, NULL, '@{pipeline().RunId}');",
+                                            "type": "Expression"
+                                        }
+                                    }
+                                ],
+                                "scriptBlockExecutionTimeout": "00:05:00"
+                            }
+                        },
+                        {
+                            "name": "SCR_LogEventParticipantPartialPostFailure",
+                            "type": "Script",
+                            "dependsOn": [
+                                { "activity": "WEB_EventParticipantPartialPost", "dependencyConditions": ["Failed"] }
+                            ],
+                            "policy": {
+                                "timeout": "0.00:05:00", "retry": 0,
+                                "secureInput": true, "secureOutput": true
+                            },
+                            "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                            "typeProperties": {
+                                "scripts": [
+                                    {
+                                        "type": "NonQuery",
+                                        "text": {
+                                            "value": "CALL AUDIT_DB.MONITORING.SP_D365_LOG_RESPONSE('@{item().GOLDEN_RECORD_ID}', 'EVENTPARTICIPANT', '@{item().PAYLOAD_MD5}', NULL, 'EVENTPARTICIPANT_CREATE_UNCERTAIN', 'Participant HTTP activity failed; inspect its error and reconcile Dynamics and tracking before retrying.', '@{pipeline().RunId}');",
+                                            "type": "Expression"
+                                        }
+                                    }
+                                ],
+                                "scriptBlockExecutionTimeout": "00:05:00"
+                            }
+                        },
+                        {
+                            "name": "FAIL_EventParticipantPartialPost",
+                            "type": "Fail",
+                            "dependsOn": [
+                                { "activity": "SCR_LogEventParticipantPartialPostFailure", "dependencyConditions": ["Completed"] }
+                            ],
+                            "typeProperties": {
+                                "message": "Participant create failed or is uncertain. Reconcile before retrying; do not clear tracking.",
+                                "errorCode": "EVENTPARTICIPANT_CREATE_UNCERTAIN"
+                            }
+                        },
+                        {
+                            "name": "SCR_LogEventParticipantPartialCaptureFailure",
+                            "type": "Script",
+                            "dependsOn": [
+                                { "activity": "SCR_CaptureEventParticipantPartial", "dependencyConditions": ["Failed"] }
+                            ],
+                            "policy": {
+                                "timeout": "0.00:05:00", "retry": 0,
+                                "secureInput": true, "secureOutput": true
+                            },
+                            "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                            "typeProperties": {
+                                "scripts": [
+                                    {
+                                        "type": "NonQuery",
+                                        "text": {
+                                            "value": "CALL AUDIT_DB.MONITORING.SP_D365_LOG_RESPONSE('@{item().GOLDEN_RECORD_ID}', 'EVENTPARTICIPANT', '@{item().PAYLOAD_MD5}', 201, 'XREF_CAPTURE_FAILED', 'Participant create succeeded but capture failed. Reconcile before retrying.', '@{pipeline().RunId}');",
+                                            "type": "Expression"
+                                        }
+                                    }
+                                ],
+                                "scriptBlockExecutionTimeout": "00:05:00"
+                            }
+                        },
+                        {
+                            "name": "FAIL_EventParticipantPartialCapture",
+                            "type": "Fail",
+                            "dependsOn": [
+                                { "activity": "SCR_LogEventParticipantPartialCaptureFailure", "dependencyConditions": ["Completed"] }
+                            ],
+                            "typeProperties": {
+                                "message": "Participant create succeeded but ID capture failed. Reconcile Dynamics, tracking and XREF; do not repeat the create.",
+                                "errorCode": "XREF_CAPTURE_FAILED"
+                            }
+                        }
+                    ]
+                }
+            },
+            {
                 "name": "IF_MembershipCategoryPartialLoad",
                 "description": "Prepares 1-20 DEV Membership Category requests; no uncapped loading.",
                 "type": "IfCondition",
@@ -1709,7 +2039,7 @@
                 "userProperties": [],
                 "typeProperties": {
                     "items": {
-                        "value": "@if(equals(pipeline().parameters.PipelineId, 'D365_MEMBERSHIPCATEGORY_FULL_DEV'), json('[]'), if(equals(pipeline().parameters.PipelineId, 'D365_PACKAGE_FULL_DEV'), json('[]'), if(equals(pipeline().parameters.PipelineId, 'D365_APPEAL_FULL_DEV'), json('[]'), if(or(or(equals(pipeline().parameters.PipelineId, 'D365_EVENT_BATCH'), equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_FULL_DEV')), or(equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_PREFLIGHT_TEST_DEV'), equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_LIVE_TEST_DEV'))), json('[]'), activity('LKP_GetRequests').output.value))))",
+                        "value": "@if(equals(pipeline().parameters.PipelineId, 'D365_EVENTPARTICIPANT_FULL_DEV'), json('[]'), if(equals(pipeline().parameters.PipelineId, 'D365_MEMBERSHIPCATEGORY_FULL_DEV'), json('[]'), if(equals(pipeline().parameters.PipelineId, 'D365_PACKAGE_FULL_DEV'), json('[]'), if(equals(pipeline().parameters.PipelineId, 'D365_APPEAL_FULL_DEV'), json('[]'), if(or(or(equals(pipeline().parameters.PipelineId, 'D365_EVENT_BATCH'), equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_FULL_DEV')), or(equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_PREFLIGHT_TEST_DEV'), equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_LIVE_TEST_DEV'))), json('[]'), activity('LKP_GetRequests').output.value)))))",
                         "type": "Expression"
                     },
                     "isSequential": false,
@@ -2332,6 +2662,10 @@
                 "type": "SetVariable",
                 "dependsOn": [
                     {
+                        "activity": "FE_EventParticipantPartialRequests",
+                        "dependencyConditions": ["Succeeded"]
+                    },
+                    {
                         "activity": "FE_MembershipCategoryPartialRequests",
                         "dependencyConditions": ["Succeeded"]
                     },
@@ -2392,7 +2726,7 @@
                             "key": "rowsDispatched",
                             "value": {
                                 "type": "Expression",
-                                "content": "@if(equals(pipeline().parameters.PipelineId, 'D365_MEMBERSHIPCATEGORY_FULL_DEV'), length(variables('membershipcategory_requests')), if(equals(pipeline().parameters.PipelineId, 'D365_PACKAGE_FULL_DEV'), length(variables('package_requests')), if(equals(pipeline().parameters.PipelineId, 'D365_APPEAL_FULL_DEV'), length(variables('appeal_requests')), if(or(equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_PREFLIGHT_TEST_DEV'), equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_LIVE_TEST_DEV')), 0, if(equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_FULL_DEV'), int(variables('campaign_rows_dispatched')), length(activity('LKP_GetRequests').output.value))))))"
+                                "content": "@if(equals(pipeline().parameters.PipelineId, 'D365_EVENTPARTICIPANT_FULL_DEV'), length(variables('eventparticipant_requests')), if(equals(pipeline().parameters.PipelineId, 'D365_MEMBERSHIPCATEGORY_FULL_DEV'), length(variables('membershipcategory_requests')), if(equals(pipeline().parameters.PipelineId, 'D365_PACKAGE_FULL_DEV'), length(variables('package_requests')), if(equals(pipeline().parameters.PipelineId, 'D365_APPEAL_FULL_DEV'), length(variables('appeal_requests')), if(or(equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_PREFLIGHT_TEST_DEV'), equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_LIVE_TEST_DEV')), 0, if(equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_FULL_DEV'), int(variables('campaign_rows_dispatched')), length(activity('LKP_GetRequests').output.value)))))))"
                             }
                         },
                         {
@@ -2435,6 +2769,10 @@
             }
         },
         "variables": {
+            "eventparticipant_requests": {
+                "type": "Array",
+                "defaultValue": []
+            },
             "membershipcategory_requests": {
                 "type": "Array",
                 "defaultValue": []
