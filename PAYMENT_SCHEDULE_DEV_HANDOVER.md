@@ -1,4 +1,110 @@
-# Payment Schedule DEV pilot handover
+# Payment Schedule DEV handover
+
+## Bounded initial-load test: 13 December 2026
+
+The user selected all Regular Giving statuses for the preview and approved
+the existing Regular Giving and Gift source views for DEV, including their
+references to `RAW_PROD`. The preview holds records outside the approved
+mapping scope or with unresolved source, privacy, dependency or duplicate
+checks. This is a bounded partial initial-load route, not a completed full
+population load or an incremental sync.
+
+Before the test, the request view returned 73 candidates: 20 Active,
+42 Cancelled and 11 Terminated. All were annual Direct Debits, with 48 in
+Campaign `43` and 25 in Campaign `142`. These are point-in-time counts.
+The user approved Membership schedule type, annual interval and Direct Debit
+Payment Type for these candidates, plus Gift Import ID as Source ID and Gift
+Date as Book Date. The user approved DEV status mappings Active to Active,
+Cancelled and Terminated to Cancelled, and Completed to Inactive; Held remains
+unmapped. Other schedule types and frequencies are not approved by these
+decisions.
+
+| Item | Result |
+|---|---|
+| RE Regular Giving / Gift ID | `222788` |
+| Gift Import ID | `07045-057-0222788` |
+| Dynamics Payment Schedule ID | `f14cc52f-38f7-f111-a2d0-7c1e5202a949` |
+| Standalone pipeline run ID | `89c4f604-b95d-44e7-a853-4966568d5d32` |
+| Tracking and XREF | `CREATED`; both contain the same Dynamics ID |
+| User's Dynamics check | Contact, recurring amount 30 and Cancelled status match |
+
+The result proves one Cancelled record through the new path. Active and
+other statuses have not been proven through it. No separate audit or HTTP
+status result was supplied for this run. Do not recreate this record or the
+earlier pilot `224546`.
+
+The user instructed us to assume permission for DEV testing; external
+automation isolation was not independently verified. The preview retains
+the live duplicate-check hold, and the standalone ADF create parameter
+defaults to false. The pipeline supports 1 to 10 sequential records and
+uses its own run ID. Use one writer. Its live duplicate check matches Gift
+Import ID in `mha_sourceid` and cannot detect schedules without that value.
+After a failure or uncertain outcome, reconcile the entire batch before
+retrying; later sequential iterations can still execute. Never replace or
+clear the create-once tracking table.
+
+The standalone pipeline is not a child of the shared dispatcher. The local
+dispatcher contains 119 recursively counted activities, so adding a
+conventional child route requires consolidating routing first and preserving
+existing object processing. The pipeline was validated by the user in ADF
+DEV; publication was not confirmed.
+
+### Mapping table
+
+`R` is `RAW.RAISERS_EDGE.VW_ODS_T_REGULARGIVING`; `G` is
+`RAW.RAISERS_EDGE.VW_ODS_T_GIFTS`. The table covers all Payment Schedule
+fields marked `Y` for migration in workbook sheet Mapping V6. That flag
+does not necessarily mean a field is required by the Dynamics API.
+Workbook source suggestions for outstanding fields are not confirmed
+Snowflake mappings. "Sent" describes the request payload, not a separate
+Dynamics readback for every field.
+
+| RE / workbook source | Snowflake / rule | Dynamics field | DEV status |
+|---|---|---|---|
+| Payment Method lookup | Not mapped | Direct Debit `mha_directdebitid` | Outstanding |
+| Gift schedule day of month | Workbook candidate; source and choice rule unconfirmed | Payment Day `mha_paymentday` | Outstanding |
+| Regular Giving Payment Method | `R.PAYMENTMETHODDESCRIPTION` = Direct Debit | Payment Type `mha_paymenttypeid` | Sent for approved candidates |
+| Source system | Fixed `Raisers Edge` | Source `mha_source` | Sent |
+| Gift Import ID | `G.IMPORTID` | Source ID `mha_sourceid` | Sent |
+| Gift schedule starting date | Workbook candidate; source and interpretation unconfirmed | Date of 1st Payment `mhnas_dateof1stpayment` | Outstanding |
+| Gift Auddis attribute | Workbook candidate; mapping unconfirmed | Direct Debit Failure Code `mhnas_directdebitfailurecode` | Outstanding |
+| Regular Giving Appeal ID | No approved target lookup | Appeal `msnfp_appealid` | Outstanding |
+| Gift Date | `G.GIFTDATE` | Book Date `msnfp_bookdate` | Sent for approved candidates; workbook suggests Regular Giving Date |
+| Gift cancellation attribute | Workbook candidate; rule unconfirmed | Cancellation Reason `msnfp_cancelationcode` | Outstanding |
+| Gift Status Date | Workbook candidate for cancelled Direct Debits | Cancelled On `msnfp_cancelledon` | Outstanding |
+| Regular Giving Constituent ID | `R.CONSTITUENT_ID` through golden-record and Dynamics XREF | Donor `msnfp_customerid` | Sent for unique eligible Contacts |
+| Gift DDI Source | Workbook candidate; mapping unconfirmed | Source `msnfp_dataentrysource` | Outstanding |
+| Regular Giving Fund ID | `R.FUNDID` through Designation XREF | Primary Restriction `msnfp_designationid` | Sent |
+| Regular Giving Date | Workbook candidate; rule unconfirmed | First Payment Date `msnfp_firstpaymentdate` | Outstanding |
+| Regular Giving Frequency | Choice mapping unconfirmed | Frequency `msnfp_frequency` | Outstanding |
+| Regular Giving Frequency | `R.FREQUENCY` = Annually, interval 12 | Every (Months) `msnfp_frequencyinterval` | Sent for approved candidates |
+| Membership gifts | Source and target lookup unconfirmed | Primary Membership `msnfp_membershipinstanceid` | Outstanding |
+| Regular Giving Next Transaction Date | `R.NEXTTRANSACTIONDATE` is previewed, not sent | Next Payment Date (Deprecated) `msnfp_nextpaymentdate` | Outstanding |
+| Regular Giving Campaign ID | `R.CAMPAIGNID` through Campaign XREF | Originating Campaign `msnfp_originatingcampaignid` | Sent |
+| Gift Splits Package Code | No approved target lookup | Package `msnfp_packageid` | Outstanding |
+| Gift amount | `R.AMOUNT`; workbook suggests Gift amount | Recurring Amount `msnfp_recurringamount` | Sent; amount verified for test record |
+| Gift recurring type | Approved Membership value `844060008` for the scoped annual Direct Debits | Schedule Type `msnfp_scheduletypecode` | Sent for approved candidates; differs from workbook's suggested Recurring Income |
+| Regular Giving Amount | Not mapped | Total Amount `msnfp_totalamount` | Outstanding |
+| In Memory lookup | No approved source or target lookup | Tribute or In Memory Of `msnfp_tributeid` | Outstanding |
+| Gift date added | Workbook candidate; source and rule unconfirmed | Record Created On `overriddencreatedon` | Outstanding |
+| Regular Giving Status | `R.STATUS` via DEV status reference and metadata | Status Reason `statuscode` | Sent; Cancelled verified for test record |
+| Agreement | No approved source or target lookup | Agreement `mhnas_agreementid` | Outstanding |
+| Adjustment | No approved source or target lookup | Adjustment `mhnas_amendmentid` | Outstanding |
+| Third Party URN | No approved source | Third Party URN `mhnas_thirdpartyurn` | Outstanding |
+
+The route also sends `statecode` and captures the Dynamics-generated
+`msnfp_paymentscheduleid`; the workbook marks both `N` for migration.
+
+Local initial-load definitions:
+
+- [Preview view](INTEGRATION_DB/DYNAMICS/Views/VW_D365_PAYMENTSCHEDULE_FULL_PREVIEW_DEV.sql)
+- [Request view](INTEGRATION_DB/DYNAMICS/Views/VW_D365_PAYMENTSCHEDULE_FULL_REQUESTS_DEV.sql)
+- [Tracking table](MDM_DB/GOLD/Tables/PAYMENTSCHEDULE_FULL_TRACKING_DEV.sql)
+- [Tracking procedures](MDM_DB/GOLD/Procedures/SP_PAYMENTSCHEDULE_FULL_TRACKING_DEV.sql)
+- [Standalone ADF pipeline](<ADF Pipeline/Dynamics/PL_D365_PAYMENTSCHEDULE_FULL_DEV.json>)
+- [Source-to-target workbook](<NAS DM Source to Target Mappings Current WIP 1.xlsx>)
+
+## Historical pilot: 4 December 2026
 
 Status: 4 December 2026  
 Environment: Dynamics DEV only
@@ -166,18 +272,14 @@ EntityId         = PAYMENTSCHEDULE
 TestRowsPerCombo = 1
 ```
 
-## Remaining work before a wider migration
+## Remaining work
 
-1. Confirm the current pilot metadata is disabled; if it is still enabled,
-   disable it without rerunning the pilot.
-2. Review the created record, including the current status label and
-   relationships not included in the reported readback.
-3. Agree the business mappings for Income Type, Payment Processor,
-   Agreement grain, Payment Method and real bank-data source. Do not default
-   the processor or reuse the made-up Payment Method.
-4. Agree schedule type, status, frequency, next-date, Appeal and active
-   schedule handling for the wider population. The chosen values and
-   provisional Gift date/source ID mapping are pilot-specific.
-5. Build and validate a generalized DEV load with source and target
-   reconciliation, duplicate protection, explicit holds and a safe retry
-   strategy. Do not extend the fixed one-record pilot as a batch loader.
+1. Continue bounded DEV tests as needed; reconcile each batch, and prove
+   Active status separately before considering it verified.
+2. Resolve additional mappings and scope only when required. Missing
+   mappings remain omitted rather than blocking eligible bounded loads.
+3. Address held records and dependencies, reconcile existing schedules
+   without a Source ID, and agree full-scale execution when requested.
+4. The earlier pilot metadata's current enabled state was not confirmed;
+   do not rerun it. Its historical relationships and Draft status label
+   were not all independently read back.

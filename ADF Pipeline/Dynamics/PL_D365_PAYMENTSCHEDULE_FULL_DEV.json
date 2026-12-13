@@ -1,0 +1,283 @@
+{
+    "name": "PL_D365_PAYMENTSCHEDULE_FULL_DEV",
+    "properties": {
+        "description": "Standalone sequential DEV Payment Schedule creates; create gate defaults off.",
+        "activities": [
+            {
+                "name": "LKP_PaymentScheduleRequests",
+                "type": "Lookup",
+                "dependsOn": [],
+                "policy": { "timeout": "0.00:10:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                "typeProperties": {
+                    "source": {
+                        "type": "SnowflakeV2Source",
+                        "query": {
+                            "value": "SELECT RE_REGULAR_GIVING_ID, GIFT_IMPORT_ID, D365_CONTACT_ID, CAMPAIGN_D365_ID, DESIGNATION_D365_ID, D365_PAYMENT_TYPE_ID, REQUEST_URL, REQUEST_BODY, PAYLOAD_MD5, GOLDEN_RECORD_ID, COUNT(*) OVER () AS READY_REQUEST_COUNT FROM INTEGRATION_DB.DYNAMICS.VW_D365_PAYMENTSCHEDULE_FULL_REQUESTS_DEV QUALIFY ROW_NUMBER() OVER (ORDER BY RE_REGULAR_GIVING_ID) <= @{if(and(greater(pipeline().parameters.TestRowsPerCombo, 0), lessOrEquals(pipeline().parameters.TestRowsPerCombo, 10)), string(pipeline().parameters.TestRowsPerCombo), '1')}",
+                            "type": "Expression"
+                        },
+                        "exportSettings": { "type": "SnowflakeExportCopyCommand" },
+                        "treatDecimalAsString": true
+                    },
+                    "dataset": { "referenceName": "DS_Snowflake_Metadata", "type": "DatasetReference" },
+                    "firstRowOnly": false
+                }
+            },
+            {
+                "name": "SCR_ValidatePaymentScheduleRequests",
+                "type": "Script",
+                "dependsOn": [
+                    { "activity": "LKP_PaymentScheduleRequests", "dependencyConditions": ["Succeeded"] }
+                ],
+                "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                "typeProperties": {
+                    "scripts": [
+                        {
+                            "type": "NonQuery",
+                            "text": {
+                                "value": "EXECUTE IMMEDIATE $$ DECLARE INVALID_REQUEST EXCEPTION (-20001, 'Payment Schedule requires an approved DEV create gate, DEV/PAYMENTSCHEDULE, 1 to 10 requests and a nonempty complete lookup.'); BEGIN IF (@{if(equals(pipeline().parameters.AllowDevCreate, true), '1', '0')} <> 1 OR @{if(and(equals(pipeline().parameters.PipelineId, 'D365_PAYMENTSCHEDULE_FULL_DEV'), and(equals(pipeline().parameters.SourceInstance, 'SNOWFLAKE_DEV'), and(equals(pipeline().parameters.EntityId, 'PAYMENTSCHEDULE'), and(not(empty(pipeline().RunId)), and(greater(pipeline().parameters.TestRowsPerCombo, 0), lessOrEquals(pipeline().parameters.TestRowsPerCombo, 10)))))), '1', '0')} <> 1 OR @{length(activity('LKP_PaymentScheduleRequests').output.value)} = 0 OR @{length(activity('LKP_PaymentScheduleRequests').output.value)} <> LEAST(@{if(empty(activity('LKP_PaymentScheduleRequests').output.value), '0', string(first(activity('LKP_PaymentScheduleRequests').output.value).READY_REQUEST_COUNT))}, @{pipeline().parameters.TestRowsPerCombo})) THEN RAISE INVALID_REQUEST; END IF; END; $$;",
+                                "type": "Expression"
+                            }
+                        }
+                    ],
+                    "scriptBlockExecutionTimeout": "00:05:00"
+                }
+            },
+            {
+                "name": "FE_PaymentScheduleRequests",
+                "description": "Sequential creates; reconcile the entire batch after any failure.",
+                "type": "ForEach",
+                "dependsOn": [
+                    { "activity": "SCR_ValidatePaymentScheduleRequests", "dependencyConditions": ["Succeeded"] }
+                ],
+                "typeProperties": {
+                    "items": { "value": "@activity('LKP_PaymentScheduleRequests').output.value", "type": "Expression" },
+                    "isSequential": true,
+                    "activities": [
+                        {
+                            "name": "WEB_PaymentScheduleCustomer",
+                            "type": "WebActivity",
+                            "dependsOn": [],
+                            "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "typeProperties": {
+                                "method": "GET",
+                                "headers": { "Accept": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0" },
+                                "url": { "value": "@concat('https://nasdatamig.crm11.dynamics.com/api/data/v9.2/contacts(', item().D365_CONTACT_ID, ')?$select=contactid,statecode')", "type": "Expression" },
+                                "authentication": { "resource": "https://nasdatamig.crm11.dynamics.com", "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" } }
+                            }
+                        },
+                        {
+                            "name": "WEB_PaymentScheduleCampaign",
+                            "type": "WebActivity",
+                            "dependsOn": [],
+                            "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "typeProperties": {
+                                "method": "GET",
+                                "headers": { "Accept": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0" },
+                                "url": { "value": "@concat('https://nasdatamig.crm11.dynamics.com/api/data/v9.2/campaigns(', item().CAMPAIGN_D365_ID, ')?$select=campaignid,statecode')", "type": "Expression" },
+                                "authentication": { "resource": "https://nasdatamig.crm11.dynamics.com", "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" } }
+                            }
+                        },
+                        {
+                            "name": "WEB_PaymentScheduleDesignation",
+                            "type": "WebActivity",
+                            "dependsOn": [],
+                            "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "typeProperties": {
+                                "method": "GET",
+                                "headers": { "Accept": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0" },
+                                "url": { "value": "@concat('https://nasdatamig.crm11.dynamics.com/api/data/v9.2/msnfp_designations(', item().DESIGNATION_D365_ID, ')?$select=msnfp_designationid,statecode')", "type": "Expression" },
+                                "authentication": { "resource": "https://nasdatamig.crm11.dynamics.com", "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" } }
+                            }
+                        },
+                        {
+                            "name": "WEB_PaymentSchedulePaymentType",
+                            "type": "WebActivity",
+                            "dependsOn": [],
+                            "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "typeProperties": {
+                                "method": "GET",
+                                "headers": { "Accept": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0" },
+                                "url": { "value": "@concat('https://nasdatamig.crm11.dynamics.com/api/data/v9.2/mha_paymenttypes(', item().D365_PAYMENT_TYPE_ID, ')?$select=mha_paymenttypeid,statecode')", "type": "Expression" },
+                                "authentication": { "resource": "https://nasdatamig.crm11.dynamics.com", "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" } }
+                            }
+                        },
+                        {
+                            "name": "WEB_PaymentSchedulePreflight",
+                            "type": "WebActivity",
+                            "dependsOn": [],
+                            "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "typeProperties": {
+                                "method": "GET",
+                                "headers": { "Accept": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0" },
+                                "url": { "value": "@concat(item().REQUEST_URL, '?$select=msnfp_paymentscheduleid&$top=2&$filter=', uriComponent(concat('mha_sourceid eq ''', replace(string(item().GIFT_IMPORT_ID), '''', ''''''), '''')))", "type": "Expression" },
+                                "authentication": { "resource": "https://nasdatamig.crm11.dynamics.com", "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" } }
+                            }
+                        },
+                        {
+                            "name": "SCR_StartPaymentSchedule",
+                            "type": "Script",
+                            "dependsOn": [
+                                { "activity": "WEB_PaymentScheduleCustomer", "dependencyConditions": ["Succeeded"] },
+                                { "activity": "WEB_PaymentScheduleCampaign", "dependencyConditions": ["Succeeded"] },
+                                { "activity": "WEB_PaymentScheduleDesignation", "dependencyConditions": ["Succeeded"] },
+                                { "activity": "WEB_PaymentSchedulePaymentType", "dependencyConditions": ["Succeeded"] },
+                                { "activity": "WEB_PaymentSchedulePreflight", "dependencyConditions": ["Succeeded"] }
+                            ],
+                            "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                            "typeProperties": {
+                                "scripts": [
+                                    {
+                                        "type": "NonQuery",
+                                        "text": {
+                                            "value": "EXECUTE IMMEDIATE $$ DECLARE LIVE_CONFLICT EXCEPTION (-20001, 'Payment Schedule exists or a required live dependency is not active and matched. No create permitted.'); BEGIN IF (@{if(and(and(equals(length(activity('WEB_PaymentSchedulePreflight').output.value), 0), not(contains(activity('WEB_PaymentSchedulePreflight').output, concat(uriComponentToString('%40'), 'odata.nextLink')))), and(equals(toLower(string(activity('WEB_PaymentScheduleCustomer').output.contactid)), toLower(string(item().D365_CONTACT_ID))), equals(string(activity('WEB_PaymentScheduleCustomer').output.statecode), '0'))), '0', '1')} <> 0 OR @{if(and(equals(toLower(string(activity('WEB_PaymentScheduleCampaign').output.campaignid)), toLower(string(item().CAMPAIGN_D365_ID))), equals(string(activity('WEB_PaymentScheduleCampaign').output.statecode), '0')), '0', '1')} <> 0 OR @{if(and(equals(toLower(string(activity('WEB_PaymentScheduleDesignation').output.msnfp_designationid)), toLower(string(item().DESIGNATION_D365_ID))), equals(string(activity('WEB_PaymentScheduleDesignation').output.statecode), '0')), '0', '1')} <> 0 OR @{if(and(equals(toLower(string(activity('WEB_PaymentSchedulePaymentType').output.mha_paymenttypeid)), toLower(string(item().D365_PAYMENT_TYPE_ID))), equals(string(activity('WEB_PaymentSchedulePaymentType').output.statecode), '0')), '0', '1')} <> 0) THEN RAISE LIVE_CONFLICT; END IF; END; $$;",
+                                            "type": "Expression"
+                                        }
+                                    },
+                                    {
+                                        "type": "NonQuery",
+                                        "text": { "value": "CALL MDM_DB.GOLD.SP_START_PAYMENTSCHEDULE_FULL_DEV(@{item().RE_REGULAR_GIVING_ID}, '@{item().PAYLOAD_MD5}', '@{replace(pipeline().RunId, '''', '''''')}');", "type": "Expression" }
+                                    }
+                                ],
+                                "scriptBlockExecutionTimeout": "00:05:00"
+                            }
+                        },
+                        {
+                            "name": "WEB_PostPaymentSchedule",
+                            "type": "WebActivity",
+                            "dependsOn": [
+                                { "activity": "SCR_StartPaymentSchedule", "dependencyConditions": ["Succeeded"] }
+                            ],
+                            "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "typeProperties": {
+                                "method": "POST",
+                                "headers": { "Accept": "application/json", "Content-Type": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0", "Prefer": "return=representation" },
+                                "url": { "value": "@concat(item().REQUEST_URL, '?$select=msnfp_paymentscheduleid')", "type": "Expression" },
+                                "body": { "value": "@item().REQUEST_BODY", "type": "Expression" },
+                                "authentication": { "resource": "https://nasdatamig.crm11.dynamics.com", "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" } }
+                            }
+                        },
+                        {
+                            "name": "SCR_CapturePaymentSchedule",
+                            "type": "Script",
+                            "dependsOn": [
+                                { "activity": "WEB_PostPaymentSchedule", "dependencyConditions": ["Succeeded"] }
+                            ],
+                            "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                            "typeProperties": {
+                                "scripts": [
+                                    {
+                                        "type": "NonQuery",
+                                        "text": { "value": "CALL MDM_DB.GOLD.SP_CAPTURE_PAYMENTSCHEDULE_FULL_DEV(@{item().RE_REGULAR_GIVING_ID}, '@{replace(string(activity('WEB_PostPaymentSchedule').output.msnfp_paymentscheduleid), '''', '''''')}', '@{replace(pipeline().RunId, '''', '''''')}');", "type": "Expression" }
+                                    }
+                                ],
+                                "scriptBlockExecutionTimeout": "00:05:00"
+                            }
+                        },
+                        {
+                            "name": "SCR_LogPaymentScheduleSuccess",
+                            "type": "Script",
+                            "dependsOn": [
+                                { "activity": "SCR_CapturePaymentSchedule", "dependencyConditions": ["Succeeded"] }
+                            ],
+                            "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                            "typeProperties": {
+                                "scripts": [
+                                    {
+                                        "type": "NonQuery",
+                                        "text": { "value": "CALL AUDIT_DB.MONITORING.SP_D365_LOG_RESPONSE('@{item().GOLDEN_RECORD_ID}', 'PAYMENTSCHEDULE', '@{item().PAYLOAD_MD5}', 201, NULL, NULL, '@{replace(pipeline().RunId, '''', '''''')}');", "type": "Expression" }
+                                    }
+                                ],
+                                "scriptBlockExecutionTimeout": "00:05:00"
+                            }
+                        },
+                        {
+                            "name": "SCR_LogPaymentSchedulePostFailure",
+                            "type": "Script",
+                            "dependsOn": [
+                                { "activity": "WEB_PostPaymentSchedule", "dependencyConditions": ["Failed"] }
+                            ],
+                            "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                            "typeProperties": {
+                                "scripts": [
+                                    {
+                                        "type": "NonQuery",
+                                        "text": { "value": "CALL AUDIT_DB.MONITORING.SP_D365_LOG_RESPONSE('@{item().GOLDEN_RECORD_ID}', 'PAYMENTSCHEDULE', '@{item().PAYLOAD_MD5}', NULL, 'PAYMENTSCHEDULE_CREATE_UNCERTAIN', 'Payment Schedule HTTP activity failed; inspect its error and reconcile Dynamics and tracking before retrying.', '@{replace(pipeline().RunId, '''', '''''')}');", "type": "Expression" }
+                                    }
+                                ],
+                                "scriptBlockExecutionTimeout": "00:05:00"
+                            }
+                        },
+                        {
+                            "name": "FAIL_PaymentSchedulePost",
+                            "type": "Fail",
+                            "dependsOn": [
+                                { "activity": "SCR_LogPaymentSchedulePostFailure", "dependencyConditions": ["Completed"] }
+                            ],
+                            "typeProperties": {
+                                "message": "Payment Schedule create failed or is uncertain. Reconcile before retrying; do not clear tracking.",
+                                "errorCode": "PAYMENTSCHEDULE_CREATE_UNCERTAIN"
+                            }
+                        },
+                        {
+                            "name": "SCR_LogPaymentScheduleCaptureFailure",
+                            "type": "Script",
+                            "dependsOn": [
+                                { "activity": "SCR_CapturePaymentSchedule", "dependencyConditions": ["Failed"] }
+                            ],
+                            "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                            "typeProperties": {
+                                "scripts": [
+                                    {
+                                        "type": "NonQuery",
+                                        "text": { "value": "CALL AUDIT_DB.MONITORING.SP_D365_LOG_RESPONSE('@{item().GOLDEN_RECORD_ID}', 'PAYMENTSCHEDULE', '@{item().PAYLOAD_MD5}', 201, 'XREF_CAPTURE_FAILED', 'Payment Schedule create succeeded but capture failed. Reconcile before retrying.', '@{replace(pipeline().RunId, '''', '''''')}');", "type": "Expression" }
+                                    }
+                                ],
+                                "scriptBlockExecutionTimeout": "00:05:00"
+                            }
+                        },
+                        {
+                            "name": "FAIL_PaymentScheduleCapture",
+                            "type": "Fail",
+                            "dependsOn": [
+                                { "activity": "SCR_LogPaymentScheduleCaptureFailure", "dependencyConditions": ["Completed"] }
+                            ],
+                            "typeProperties": {
+                                "message": "Payment Schedule create succeeded but ID capture failed. Reconcile Dynamics, tracking and XREF; do not repeat the create.",
+                                "errorCode": "XREF_CAPTURE_FAILED"
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "name": "SET_PaymentScheduleReturn",
+                "type": "SetVariable",
+                "dependsOn": [
+                    { "activity": "FE_PaymentScheduleRequests", "dependencyConditions": ["Succeeded"] }
+                ],
+                "typeProperties": {
+                    "variableName": "pipelineReturnValue",
+                    "value": [
+                        { "key": "rowsDispatched", "value": { "type": "Expression", "content": "@length(activity('LKP_PaymentScheduleRequests').output.value)" } }
+                    ],
+                    "setSystemVariable": true
+                }
+            }
+        ],
+        "concurrency": 1,
+        "parameters": {
+            "PipelineId": { "type": "string" },
+            "SourceInstance": { "type": "string" },
+            "EntityId": { "type": "string" },
+            "TestRowsPerCombo": { "type": "int" },
+            "AllowDevCreate": { "type": "bool", "defaultValue": false }
+        },
+        "folder": { "name": "Dynamics" }
+    }
+}
