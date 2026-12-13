@@ -1,10 +1,62 @@
 # Tax Declaration DEV pilot handover
 
+## Tax Declaration partial load: 13 December 2026
+
+The user chose all historical declarations for the DEV initial-load scope
+and approved using the pilot's minimal payload for a bounded partial load
+while other mappings remain outstanding. The preview includes all historical
+rows but holds records without a unique eligible Contact, including
+Account-only records. The user confirmed the minimal-payload DEV test was
+safe from unwanted processing. This is not approval for another environment.
+
+The user compiled the preview, create-once tracking table, request view and
+tracking procedures in Snowflake DEV and validated the child and dispatcher
+pipelines in ADF DEV. The preview found 176,815 declarations and 402
+potential candidates; the request view returned 402 before the batch.
+
+| Item | Result |
+|---|---|
+| RE declaration / Dynamics Source ID | `473` |
+| Dynamics ID | `88c17671-17f7-f111-a2d0-70a8a575b39d` |
+| Dispatcher run ID | `41476635-e0c5-4581-bfba-d7a6b07737c1` |
+| Tracking | `CREATED`; one matching Dynamics XREF |
+
+The user reported ADF success, saw Source ID `473` in Dynamics and confirmed
+that Generated For matched the RE constituent. A separate writeback audit or
+HTTP-status result was not supplied. Do not rerun this create or the earlier
+pilot, declaration `73108`.
+
+The dedicated DEV path sends RE declaration ID, source system `RE` and
+the resolved Contact only. The mapping table below distinguishes fields
+actually sent from outstanding workbook fields. Declaration type and dates
+are intentionally omitted; the user confirmed this for the DEV partial load,
+not as a business rule.
+
+Local definitions:
+
+- [Preview](./INTEGRATION_DB/DYNAMICS/Views/VW_D365_TAXDECLARATION_FULL_PREVIEW_DEV.sql)
+- [Request view](./INTEGRATION_DB/DYNAMICS/Views/VW_D365_TAXDECLARATION_FULL_REQUESTS_DEV.sql)
+- [Tracking table](./MDM_DB/GOLD/Tables/TAXDECLARATION_FULL_TRACKING_DEV.sql)
+- [Tracking procedures](./MDM_DB/GOLD/Procedures/SP_TAXDECLARATION_FULL_TRACKING_DEV.sql)
+- [ADF child](<./ADF Pipeline/Dynamics/PL_D365_TAXDECLARATION_FULL_DEV.json>)
+- [Dispatcher](<./ADF Pipeline/Dynamics/PL_D365_DISPATCHREQUESTS.json>)
+
+The child supports sequential batches of 1 to 10, not an uncapped full
+load. Use one writer only. Live duplicate checks match `mha_sourceid` and
+cannot detect existing declarations without that source ID; the user
+accepted this limitation for the first DEV record. After any failed or
+uncertain run, reconcile the whole batch before retrying: later sequential
+iterations can still execute. Never replace or clear the tracking table.
+The source view used here is the same one used by the pilot and references
+`RAW_PROD`; the user approved reading that existing source for this DEV work.
+
+The pilot details below are historical.
+
 ## Status and scope
 
 One Raiser’s Edge (RE) Tax Declaration was migrated as a technical pilot in
-Dynamics DEV. This is not a full load or a mapping-complete declaration.
-Further work remains DEV-only until the business agrees scope and mappings.
+Dynamics DEV. A separate one-record bounded DEV load is recorded above.
+Neither is a full load or a mapping-complete declaration.
 
 | Name | Value |
 |---|---|
@@ -124,29 +176,29 @@ records; reconcile the live target, XREF and writeback status first.
 
 Mapping V6 marks the following 14 fields **Y for migration/sync**. That is
 not the same as Dataverse API create-required metadata. Source names below
-are candidate mappings based on the workbook and Snowflake source columns;
-they have not been approved for a full load.
+are candidate mappings based on the workbook and Snowflake source columns.
+`T` below denotes `RAW.RAISERS_EDGE.VW_ODS_T_TAXDECLARATIONS`. Outstanding
+fields are omitted from the approved minimal DEV payload.
 
-| Row | Dynamics field | Candidate RE / Snowflake source or rule |
-|---:|---|---|
-| 1462 | End Date (`mha_enddate`) | `DATEFINISH`; blank handling needs agreement |
-| 1463 | Name (`mha_name`) | Not identified |
-| 1466 | Source ID (`mha_sourceid`) | `ID`; included in pilot |
-| 1467 | Source System (`mha_sourcesystem`) | RE value; included in pilot |
-| 1468 | Start Date (`mha_startdate`) | `DATESTART` |
-| 1469 | Tax Authority (`mha_taxauthorityid`) | Workbook lists a GUID; verify the target and approved rule in DEV |
-| 1470 | Tax Declaration Type (`mha_taxdeclarationtypeid`) | Type rule not agreed; `PAYSTAX` and taxpayer status require review |
-| 1472 | Comments (`mhnas_comments`) | `COMMENTS`; privacy and inclusion need agreement |
-| 1473 | Confirmation Date (`mhnas_confirmationdate`) | `DATECONFIRMATIONSENT` |
-| 1475 | Source (`mhnas_taxdeclarationsourceid`) | Source code/description needs an approved Dynamics lookup mapping |
-| 1479 | Generated For (`msnfp_customerid`) | `CONSTITUENTID`, resolved to a permitted Dynamics customer; Contact included in pilot |
-| 1480 | Declaration Date (`msnfp_declarationdate`) | `DATEDECLARATIONMADE` |
-| 1481 | Declaration Delivered (`msnfp_declarationdelivered`) | Declaration indicator needs an approved choice mapping |
-| 1482 | Gift Aid Declaration ID (`msnfp_giftaiddeclarationid`) | Workbook says new GUID; Dynamics generated the pilot ID |
+| Row | Dynamics field | Snowflake source or rule | DEV treatment |
+|---:|---|---|---|
+| 1462 | End Date (`mha_enddate`) | `T.DATEFINISH`; blank handling needs agreement | Outstanding |
+| 1463 | Name (`mha_name`) | Not identified | Outstanding |
+| 1466 | Source ID (`mha_sourceid`) | `T.ID` | Loaded |
+| 1467 | Source System (`mha_sourcesystem`) | Fixed `RE` | Loaded |
+| 1468 | Start Date (`mha_startdate`) | `T.DATESTART`; interpretation needs agreement | Outstanding |
+| 1469 | Tax Authority (`mha_taxauthorityid`) | Workbook lists a GUID; target and rule need confirmation | Outstanding |
+| 1470 | Tax Declaration Type (`mha_taxdeclarationtypeid`) | Type rule not agreed; `T.PAYSTAX` and taxpayer status need review | Outstanding |
+| 1472 | Comments (`mhnas_comments`) | `T.COMMENTS`; privacy and inclusion need agreement | Outstanding |
+| 1473 | Confirmation Date (`mhnas_confirmationdate`) | `T.DATECONFIRMATIONSENT`; interpretation needs agreement | Outstanding |
+| 1475 | Source (`mhnas_taxdeclarationsourceid`) | `T.TAXDECLARATIONSOURCECODE` / description; target lookup rule needed | Outstanding |
+| 1479 | Generated For (`msnfp_customerid`) | `T.CONSTITUENTID` → RE XREF → Dynamics Contact | Loaded for eligible Contacts; Account-only rows held |
+| 1480 | Declaration Date (`msnfp_declarationdate`) | `T.DATEDECLARATIONMADE`; interpretation needs agreement | Outstanding |
+| 1481 | Declaration Delivered (`msnfp_declarationdelivered`) | Indicator-to-choice mapping not agreed | Outstanding |
+| 1482 | Gift Aid Declaration ID (`msnfp_giftaiddeclarationid`) | Generated by Dynamics, captured in tracking and XREF | Captured |
 
-Confirm the authoritative workbook and resolve every migration-required
-field, including whether to populate it, hold the record or agree an
-exception. API acceptance of the pilot is not mapping sign-off.
+Missing mappings do not prevent the bounded DEV load. API acceptance does
+not constitute business sign-off for the omitted fields.
 
 ## Point-in-time profiling
 
@@ -222,14 +274,11 @@ exception. API acceptance of the pilot is not mapping sign-off.
 3. Reconcile existing Dynamics declarations and the pilot record. Decide
    how the pilot's omitted fields are to be completed without creating a
    duplicate; confirm whether it remains in scope.
-4. Build a separate generalised preview and request path with explicit hold
-   reasons, source/customer/lookup uniqueness checks, privacy controls,
-   target duplicate checks, XREF conflict handling and payload validation.
-   Do not simply remove the pilot's fixed-ID filters.
-5. Design bounded DEV batches, non-overlapping execution, stable identity,
-   uncertain-POST recovery and rerun/update behavior. The existing pilot
-   XREF and state guards alone do not guarantee concurrency-safe creation.
-6. Re-profile current data, review eligible and held counts, then reconcile
-   each approved DEV batch across source, Dynamics, XREF and writeback
-   audit. Obtain business acceptance of counts, exceptions and samples
-   before considering any environment beyond DEV.
+4. The separate preview and request path now support bounded DEV Contact
+   creates. Extend them only when further mappings are confirmed; do not
+   remove the fixed guards from the original pilot.
+5. Continue using one writer and reconcile uncertain POST outcomes. The
+   original pilot XREF and state guards alone do not guarantee safe retries.
+6. Reconcile each approved DEV batch across source, Dynamics, XREF and
+   writeback audit. Obtain business acceptance of counts, exceptions and
+   samples before considering any environment beyond DEV.

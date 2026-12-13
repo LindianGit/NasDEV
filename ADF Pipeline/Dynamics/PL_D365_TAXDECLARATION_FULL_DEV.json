@@ -1,0 +1,244 @@
+{
+    "name": "PL_D365_TAXDECLARATION_FULL_DEV",
+    "properties": {
+        "description": "Sequential, tracked DEV Tax Declaration creates invoked by PL_D365_DispatchRequests.",
+        "activities": [
+            {
+                "name": "LKP_TaxDeclarationRequests",
+                "type": "Lookup",
+                "dependsOn": [],
+                "policy": { "timeout": "0.00:10:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                "typeProperties": {
+                    "source": {
+                        "type": "SnowflakeV2Source",
+                        "query": {
+                            "value": "SELECT RE_DECLARATION_ID, CUSTOMER_TYPE, CUSTOMER_D365_ID, REQUEST_URL, REQUEST_BODY, PAYLOAD_MD5, GOLDEN_RECORD_ID, COUNT(*) OVER () AS READY_REQUEST_COUNT FROM INTEGRATION_DB.DYNAMICS.VW_D365_TAXDECLARATION_FULL_REQUESTS_DEV QUALIFY ROW_NUMBER() OVER (ORDER BY RE_DECLARATION_ID) <= @{if(and(greater(pipeline().parameters.TestRowsPerCombo, 0), lessOrEquals(pipeline().parameters.TestRowsPerCombo, 10)), string(pipeline().parameters.TestRowsPerCombo), '1')}",
+                            "type": "Expression"
+                        },
+                        "exportSettings": { "type": "SnowflakeExportCopyCommand" },
+                        "treatDecimalAsString": true
+                    },
+                    "dataset": { "referenceName": "DS_Snowflake_Metadata", "type": "DatasetReference" },
+                    "firstRowOnly": false
+                }
+            },
+            {
+                "name": "SCR_ValidateTaxDeclarationRequests",
+                "type": "Script",
+                "dependsOn": [
+                    { "activity": "LKP_TaxDeclarationRequests", "dependencyConditions": ["Succeeded"] }
+                ],
+                "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                "typeProperties": {
+                    "scripts": [
+                        {
+                            "type": "NonQuery",
+                            "text": {
+                                "value": "EXECUTE IMMEDIATE $$ DECLARE INVALID_REQUEST EXCEPTION (-20001, 'Tax Declaration batch requires DEV/TAXDECLARATION, parent run ID, 1 to 10 requests and a nonempty complete lookup.'); BEGIN IF (@{if(and(equals(pipeline().parameters.PipelineId, 'D365_TAXDECLARATION_FULL_DEV'), and(equals(pipeline().parameters.SourceInstance, 'SNOWFLAKE_DEV'), and(equals(pipeline().parameters.EntityId, 'TAXDECLARATION'), and(not(empty(pipeline().parameters.ParentRunId)), and(greater(pipeline().parameters.TestRowsPerCombo, 0), lessOrEquals(pipeline().parameters.TestRowsPerCombo, 10)))))), '1', '0')} <> 1 OR @{length(activity('LKP_TaxDeclarationRequests').output.value)} = 0 OR @{length(activity('LKP_TaxDeclarationRequests').output.value)} <> LEAST(@{if(empty(activity('LKP_TaxDeclarationRequests').output.value), '0', string(first(activity('LKP_TaxDeclarationRequests').output.value).READY_REQUEST_COUNT))}, @{pipeline().parameters.TestRowsPerCombo})) THEN RAISE INVALID_REQUEST; END IF; END; $$;",
+                                "type": "Expression"
+                            }
+                        }
+                    ],
+                    "scriptBlockExecutionTimeout": "00:05:00"
+                }
+            },
+            {
+                "name": "FE_TaxDeclarationRequests",
+                "description": "Sequential creates; reconcile the entire batch after any failure.",
+                "type": "ForEach",
+                "dependsOn": [
+                    { "activity": "SCR_ValidateTaxDeclarationRequests", "dependencyConditions": ["Succeeded"] }
+                ],
+                "typeProperties": {
+                    "items": { "value": "@activity('LKP_TaxDeclarationRequests').output.value", "type": "Expression" },
+                    "isSequential": true,
+                    "activities": [
+                        {
+                            "name": "WEB_TaxDeclarationCustomer",
+                            "type": "WebActivity",
+                            "dependsOn": [],
+                            "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "typeProperties": {
+                                "method": "GET",
+                                "headers": { "Accept": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0" },
+                                "url": { "value": "@concat('https://nasdatamig.crm11.dynamics.com/api/data/v9.2/', if(equals(item().CUSTOMER_TYPE, 'contact'), 'contacts', 'accounts'), '(', item().CUSTOMER_D365_ID, ')?$select=', if(equals(item().CUSTOMER_TYPE, 'contact'), 'contactid', 'accountid'), ',statecode')", "type": "Expression" },
+                                "authentication": { "resource": "https://nasdatamig.crm11.dynamics.com", "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" } }
+                            }
+                        },
+                        {
+                            "name": "WEB_TaxDeclarationPreflight",
+                            "type": "WebActivity",
+                            "dependsOn": [],
+                            "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "typeProperties": {
+                                "method": "GET",
+                                "headers": { "Accept": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0" },
+                                "url": { "value": "@concat(item().REQUEST_URL, '?$select=msnfp_giftaiddeclarationid&$top=2&$filter=', uriComponent(concat('mha_sourceid eq ''', string(item().RE_DECLARATION_ID), '''')))", "type": "Expression" },
+                                "authentication": { "resource": "https://nasdatamig.crm11.dynamics.com", "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" } }
+                            }
+                        },
+                        {
+                            "name": "SCR_StartTaxDeclaration",
+                            "type": "Script",
+                            "dependsOn": [
+                                { "activity": "WEB_TaxDeclarationCustomer", "dependencyConditions": ["Succeeded"] },
+                                { "activity": "WEB_TaxDeclarationPreflight", "dependencyConditions": ["Succeeded"] }
+                            ],
+                            "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                            "typeProperties": {
+                                "scripts": [
+                                    {
+                                        "type": "NonQuery",
+                                        "text": {
+                                            "value": "EXECUTE IMMEDIATE $$ DECLARE LIVE_CONFLICT EXCEPTION (-20001, 'Tax Declaration exists or its donor is not active and uniquely matched. No create permitted.'); BEGIN IF (@{if(and(and(equals(length(activity('WEB_TaxDeclarationPreflight').output.value), 0), not(contains(activity('WEB_TaxDeclarationPreflight').output, concat(uriComponentToString('%40'), 'odata.nextLink')))), and(equals(toLower(string(activity('WEB_TaxDeclarationCustomer').output[concat(item().CUSTOMER_TYPE, 'id')])), toLower(string(item().CUSTOMER_D365_ID))), equals(string(activity('WEB_TaxDeclarationCustomer').output.statecode), '0'))), '0', '1')} <> 0) THEN RAISE LIVE_CONFLICT; END IF; END; $$;",
+                                            "type": "Expression"
+                                        }
+                                    },
+                                    {
+                                        "type": "NonQuery",
+                                        "text": { "value": "CALL MDM_DB.GOLD.SP_START_TAXDECLARATION_FULL_DEV(@{item().RE_DECLARATION_ID}, '@{item().PAYLOAD_MD5}', '@{replace(pipeline().parameters.ParentRunId, '''', '''''')}');", "type": "Expression" }
+                                    }
+                                ],
+                                "scriptBlockExecutionTimeout": "00:05:00"
+                            }
+                        },
+                        {
+                            "name": "WEB_PostTaxDeclaration",
+                            "type": "WebActivity",
+                            "dependsOn": [
+                                { "activity": "SCR_StartTaxDeclaration", "dependencyConditions": ["Succeeded"] }
+                            ],
+                            "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "typeProperties": {
+                                "method": "POST",
+                                "headers": { "Accept": "application/json", "Content-Type": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0", "Prefer": "return=representation" },
+                                "url": { "value": "@concat(item().REQUEST_URL, '?$select=msnfp_giftaiddeclarationid')", "type": "Expression" },
+                                "body": { "value": "@item().REQUEST_BODY", "type": "Expression" },
+                                "authentication": { "resource": "https://nasdatamig.crm11.dynamics.com", "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" } }
+                            }
+                        },
+                        {
+                            "name": "SCR_CaptureTaxDeclaration",
+                            "type": "Script",
+                            "dependsOn": [
+                                { "activity": "WEB_PostTaxDeclaration", "dependencyConditions": ["Succeeded"] }
+                            ],
+                            "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                            "typeProperties": {
+                                "scripts": [
+                                    {
+                                        "type": "NonQuery",
+                                        "text": { "value": "CALL MDM_DB.GOLD.SP_CAPTURE_TAXDECLARATION_FULL_DEV(@{item().RE_DECLARATION_ID}, '@{replace(string(activity('WEB_PostTaxDeclaration').output.msnfp_giftaiddeclarationid), '''', '''''')}', '@{replace(pipeline().parameters.ParentRunId, '''', '''''')}');", "type": "Expression" }
+                                    }
+                                ],
+                                "scriptBlockExecutionTimeout": "00:05:00"
+                            }
+                        },
+                        {
+                            "name": "SCR_LogTaxDeclarationSuccess",
+                            "type": "Script",
+                            "dependsOn": [
+                                { "activity": "SCR_CaptureTaxDeclaration", "dependencyConditions": ["Succeeded"] }
+                            ],
+                            "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                            "typeProperties": {
+                                "scripts": [
+                                    {
+                                        "type": "NonQuery",
+                                        "text": { "value": "CALL AUDIT_DB.MONITORING.SP_D365_LOG_RESPONSE('@{item().GOLDEN_RECORD_ID}', 'TAXDECLARATION', '@{item().PAYLOAD_MD5}', 201, NULL, NULL, '@{replace(pipeline().parameters.ParentRunId, '''', '''''')}');", "type": "Expression" }
+                                    }
+                                ],
+                                "scriptBlockExecutionTimeout": "00:05:00"
+                            }
+                        },
+                        {
+                            "name": "SCR_LogTaxDeclarationPostFailure",
+                            "type": "Script",
+                            "dependsOn": [
+                                { "activity": "WEB_PostTaxDeclaration", "dependencyConditions": ["Failed"] }
+                            ],
+                            "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                            "typeProperties": {
+                                "scripts": [
+                                    {
+                                        "type": "NonQuery",
+                                        "text": { "value": "CALL AUDIT_DB.MONITORING.SP_D365_LOG_RESPONSE('@{item().GOLDEN_RECORD_ID}', 'TAXDECLARATION', '@{item().PAYLOAD_MD5}', NULL, 'TAXDECLARATION_CREATE_UNCERTAIN', 'Tax Declaration HTTP activity failed; inspect its error and reconcile Dynamics and tracking before retrying.', '@{replace(pipeline().parameters.ParentRunId, '''', '''''')}');", "type": "Expression" }
+                                    }
+                                ],
+                                "scriptBlockExecutionTimeout": "00:05:00"
+                            }
+                        },
+                        {
+                            "name": "FAIL_TaxDeclarationPost",
+                            "type": "Fail",
+                            "dependsOn": [
+                                { "activity": "SCR_LogTaxDeclarationPostFailure", "dependencyConditions": ["Completed"] }
+                            ],
+                            "typeProperties": {
+                                "message": "Tax Declaration create failed or is uncertain. Reconcile before retrying; do not clear tracking.",
+                                "errorCode": "TAXDECLARATION_CREATE_UNCERTAIN"
+                            }
+                        },
+                        {
+                            "name": "SCR_LogTaxDeclarationCaptureFailure",
+                            "type": "Script",
+                            "dependsOn": [
+                                { "activity": "SCR_CaptureTaxDeclaration", "dependencyConditions": ["Failed"] }
+                            ],
+                            "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                            "typeProperties": {
+                                "scripts": [
+                                    {
+                                        "type": "NonQuery",
+                                        "text": { "value": "CALL AUDIT_DB.MONITORING.SP_D365_LOG_RESPONSE('@{item().GOLDEN_RECORD_ID}', 'TAXDECLARATION', '@{item().PAYLOAD_MD5}', 201, 'XREF_CAPTURE_FAILED', 'Tax Declaration create succeeded but capture failed. Reconcile before retrying.', '@{replace(pipeline().parameters.ParentRunId, '''', '''''')}');", "type": "Expression" }
+                                    }
+                                ],
+                                "scriptBlockExecutionTimeout": "00:05:00"
+                            }
+                        },
+                        {
+                            "name": "FAIL_TaxDeclarationCapture",
+                            "type": "Fail",
+                            "dependsOn": [
+                                { "activity": "SCR_LogTaxDeclarationCaptureFailure", "dependencyConditions": ["Completed"] }
+                            ],
+                            "typeProperties": {
+                                "message": "Tax Declaration create succeeded but ID capture failed. Reconcile Dynamics, tracking and XREF; do not repeat the create.",
+                                "errorCode": "XREF_CAPTURE_FAILED"
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "name": "SET_TaxDeclarationReturn",
+                "type": "SetVariable",
+                "dependsOn": [
+                    { "activity": "FE_TaxDeclarationRequests", "dependencyConditions": ["Succeeded"] }
+                ],
+                "typeProperties": {
+                    "variableName": "pipelineReturnValue",
+                    "value": [
+                        { "key": "rowsDispatched", "value": { "type": "Expression", "content": "@length(activity('LKP_TaxDeclarationRequests').output.value)" } }
+                    ],
+                    "setSystemVariable": true
+                }
+            }
+        ],
+        "concurrency": 1,
+        "parameters": {
+            "PipelineId": { "type": "string" },
+            "SourceInstance": { "type": "string" },
+            "EntityId": { "type": "string" },
+            "TestRowsPerCombo": { "type": "int" },
+            "ParentRunId": { "type": "string" }
+        },
+        "folder": { "name": "Dynamics" }
+    }
+}
