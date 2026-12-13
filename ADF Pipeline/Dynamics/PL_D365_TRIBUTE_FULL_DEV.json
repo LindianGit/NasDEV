@@ -1,0 +1,231 @@
+{
+    "name": "PL_D365_TRIBUTE_FULL_DEV",
+    "properties": {
+        "description": "Standalone sequential DEV Tribute creates; create gate defaults off.",
+        "activities": [
+            {
+                "name": "LKP_TributeRequests",
+                "type": "Lookup",
+                "dependsOn": [],
+                "policy": { "timeout": "0.00:10:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                "typeProperties": {
+                    "source": {
+                        "type": "SnowflakeV2Source",
+                        "query": {
+                            "value": "SELECT RE_TRIBUTE_ID, D365_NAME, REQUEST_URL, REQUEST_BODY, PAYLOAD_MD5, GOLDEN_RECORD_ID, COUNT(*) OVER () AS READY_REQUEST_COUNT FROM INTEGRATION_DB.DYNAMICS.VW_D365_TRIBUTE_FULL_REQUESTS_DEV QUALIFY ROW_NUMBER() OVER (ORDER BY RE_TRIBUTE_ID) <= @{if(and(greater(pipeline().parameters.TestRowsPerCombo, 0), lessOrEquals(pipeline().parameters.TestRowsPerCombo, 10)), string(pipeline().parameters.TestRowsPerCombo), '1')}",
+                            "type": "Expression"
+                        },
+                        "exportSettings": { "type": "SnowflakeExportCopyCommand" },
+                        "treatDecimalAsString": true
+                    },
+                    "dataset": { "referenceName": "DS_Snowflake_Metadata", "type": "DatasetReference" },
+                    "firstRowOnly": false
+                }
+            },
+            {
+                "name": "SCR_ValidateTributeRequests",
+                "type": "Script",
+                "dependsOn": [
+                    { "activity": "LKP_TributeRequests", "dependencyConditions": ["Succeeded"] }
+                ],
+                "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                "typeProperties": {
+                    "scripts": [
+                        {
+                            "type": "NonQuery",
+                            "text": {
+                                "value": "EXECUTE IMMEDIATE $$ DECLARE INVALID_REQUEST EXCEPTION (-20001, 'Tribute requires an approved DEV create gate, DEV/TRIBUTE, 1 to 10 requests and a nonempty complete lookup.'); BEGIN IF (@{if(equals(pipeline().parameters.AllowDevCreate, true), '1', '0')} <> 1 OR @{if(and(equals(pipeline().parameters.PipelineId, 'D365_TRIBUTE_FULL_DEV'), and(equals(pipeline().parameters.SourceInstance, 'SNOWFLAKE_DEV'), and(equals(pipeline().parameters.EntityId, 'TRIBUTE'), and(not(empty(pipeline().RunId)), and(greater(pipeline().parameters.TestRowsPerCombo, 0), lessOrEquals(pipeline().parameters.TestRowsPerCombo, 10)))))), '1', '0')} <> 1 OR @{length(activity('LKP_TributeRequests').output.value)} = 0 OR @{length(activity('LKP_TributeRequests').output.value)} <> LEAST(@{if(empty(activity('LKP_TributeRequests').output.value), '0', string(first(activity('LKP_TributeRequests').output.value).READY_REQUEST_COUNT))}, @{pipeline().parameters.TestRowsPerCombo})) THEN RAISE INVALID_REQUEST; END IF; END; $$;",
+                                "type": "Expression"
+                            }
+                        }
+                    ],
+                    "scriptBlockExecutionTimeout": "00:05:00"
+                }
+            },
+            {
+                "name": "FE_TributeRequests",
+                "description": "Sequential creates; reconcile the entire batch after any failure.",
+                "type": "ForEach",
+                "dependsOn": [
+                    { "activity": "SCR_ValidateTributeRequests", "dependencyConditions": ["Succeeded"] }
+                ],
+                "typeProperties": {
+                    "items": { "value": "@activity('LKP_TributeRequests').output.value", "type": "Expression" },
+                    "isSequential": true,
+                    "activities": [
+                        {
+                            "name": "WEB_TributePreflight",
+                            "type": "WebActivity",
+                            "dependsOn": [],
+                            "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "typeProperties": {
+                                "method": "GET",
+                                "headers": { "Accept": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0" },
+                                "url": { "value": "@concat(item().REQUEST_URL, '?$select=msnfp_tributeormemoryid&$top=2&$filter=', uriComponent(concat('msnfp_name eq ''', replace(string(item().D365_NAME), '''', ''''''), '''')))", "type": "Expression" },
+                                "authentication": { "resource": "https://nasdatamig.crm11.dynamics.com", "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" } }
+                            }
+                        },
+                        {
+                            "name": "SCR_StartTribute",
+                            "type": "Script",
+                            "dependsOn": [
+                                { "activity": "WEB_TributePreflight", "dependencyConditions": ["Succeeded"] }
+                            ],
+                            "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                            "typeProperties": {
+                                "scripts": [
+                                    {
+                                        "type": "NonQuery",
+                                        "text": {
+                                            "value": "EXECUTE IMMEDIATE $$ DECLARE LIVE_CONFLICT EXCEPTION (-20001, 'A Tribute with this synthetic name exists, or the duplicate check is incomplete. No create permitted.'); BEGIN IF (@{if(and(equals(length(activity('WEB_TributePreflight').output.value), 0), not(contains(activity('WEB_TributePreflight').output, concat(uriComponentToString('%40'), 'odata.nextLink')))), '0', '1')} <> 0) THEN RAISE LIVE_CONFLICT; END IF; END; $$;",
+                                            "type": "Expression"
+                                        }
+                                    },
+                                    {
+                                        "type": "NonQuery",
+                                        "text": { "value": "CALL MDM_DB.GOLD.SP_START_TRIBUTE_FULL_DEV(@{item().RE_TRIBUTE_ID}, '@{item().PAYLOAD_MD5}', '@{replace(pipeline().RunId, '''', '''''')}');", "type": "Expression" }
+                                    }
+                                ],
+                                "scriptBlockExecutionTimeout": "00:05:00"
+                            }
+                        },
+                        {
+                            "name": "WEB_PostTribute",
+                            "type": "WebActivity",
+                            "dependsOn": [
+                                { "activity": "SCR_StartTribute", "dependencyConditions": ["Succeeded"] }
+                            ],
+                            "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "typeProperties": {
+                                "method": "POST",
+                                "headers": { "Accept": "application/json", "Content-Type": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0", "Prefer": "return=representation" },
+                                "url": { "value": "@concat(item().REQUEST_URL, '?$select=msnfp_tributeormemoryid')", "type": "Expression" },
+                                "body": { "value": "@item().REQUEST_BODY", "type": "Expression" },
+                                "authentication": { "resource": "https://nasdatamig.crm11.dynamics.com", "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" } }
+                            }
+                        },
+                        {
+                            "name": "SCR_CaptureTribute",
+                            "type": "Script",
+                            "dependsOn": [
+                                { "activity": "WEB_PostTribute", "dependencyConditions": ["Succeeded"] }
+                            ],
+                            "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                            "typeProperties": {
+                                "scripts": [
+                                    {
+                                        "type": "NonQuery",
+                                        "text": { "value": "CALL MDM_DB.GOLD.SP_CAPTURE_TRIBUTE_FULL_DEV(@{item().RE_TRIBUTE_ID}, '@{replace(string(activity('WEB_PostTribute').output.msnfp_tributeormemoryid), '''', '''''')}', '@{replace(pipeline().RunId, '''', '''''')}');", "type": "Expression" }
+                                    }
+                                ],
+                                "scriptBlockExecutionTimeout": "00:05:00"
+                            }
+                        },
+                        {
+                            "name": "SCR_LogTributeSuccess",
+                            "type": "Script",
+                            "dependsOn": [
+                                { "activity": "SCR_CaptureTribute", "dependencyConditions": ["Succeeded"] }
+                            ],
+                            "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                            "typeProperties": {
+                                "scripts": [
+                                    {
+                                        "type": "NonQuery",
+                                        "text": { "value": "CALL AUDIT_DB.MONITORING.SP_D365_LOG_RESPONSE('@{item().GOLDEN_RECORD_ID}', 'TRIBUTE', '@{item().PAYLOAD_MD5}', 201, NULL, NULL, '@{replace(pipeline().RunId, '''', '''''')}');", "type": "Expression" }
+                                    }
+                                ],
+                                "scriptBlockExecutionTimeout": "00:05:00"
+                            }
+                        },
+                        {
+                            "name": "SCR_LogTributePostFailure",
+                            "type": "Script",
+                            "dependsOn": [
+                                { "activity": "WEB_PostTribute", "dependencyConditions": ["Failed"] }
+                            ],
+                            "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                            "typeProperties": {
+                                "scripts": [
+                                    {
+                                        "type": "NonQuery",
+                                        "text": { "value": "CALL AUDIT_DB.MONITORING.SP_D365_LOG_RESPONSE('@{item().GOLDEN_RECORD_ID}', 'TRIBUTE', '@{item().PAYLOAD_MD5}', NULL, 'TRIBUTE_CREATE_UNCERTAIN', 'Tribute HTTP activity failed; inspect its error and reconcile Dynamics and tracking before retrying.', '@{replace(pipeline().RunId, '''', '''''')}');", "type": "Expression" }
+                                    }
+                                ],
+                                "scriptBlockExecutionTimeout": "00:05:00"
+                            }
+                        },
+                        {
+                            "name": "FAIL_TributePost",
+                            "type": "Fail",
+                            "dependsOn": [
+                                { "activity": "SCR_LogTributePostFailure", "dependencyConditions": ["Completed"] }
+                            ],
+                            "typeProperties": {
+                                "message": "Tribute create failed or is uncertain. Reconcile before retrying; do not clear tracking.",
+                                "errorCode": "TRIBUTE_CREATE_UNCERTAIN"
+                            }
+                        },
+                        {
+                            "name": "SCR_LogTributeCaptureFailure",
+                            "type": "Script",
+                            "dependsOn": [
+                                { "activity": "SCR_CaptureTribute", "dependencyConditions": ["Failed"] }
+                            ],
+                            "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                            "typeProperties": {
+                                "scripts": [
+                                    {
+                                        "type": "NonQuery",
+                                        "text": { "value": "CALL AUDIT_DB.MONITORING.SP_D365_LOG_RESPONSE('@{item().GOLDEN_RECORD_ID}', 'TRIBUTE', '@{item().PAYLOAD_MD5}', 201, 'XREF_CAPTURE_FAILED', 'Tribute create succeeded but capture failed. Reconcile before retrying.', '@{replace(pipeline().RunId, '''', '''''')}');", "type": "Expression" }
+                                    }
+                                ],
+                                "scriptBlockExecutionTimeout": "00:05:00"
+                            }
+                        },
+                        {
+                            "name": "FAIL_TributeCapture",
+                            "type": "Fail",
+                            "dependsOn": [
+                                { "activity": "SCR_LogTributeCaptureFailure", "dependencyConditions": ["Completed"] }
+                            ],
+                            "typeProperties": {
+                                "message": "Tribute create succeeded but ID capture failed. Reconcile Dynamics, tracking and XREF; do not repeat the create.",
+                                "errorCode": "XREF_CAPTURE_FAILED"
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "name": "SET_TributeReturn",
+                "type": "SetVariable",
+                "dependsOn": [
+                    { "activity": "FE_TributeRequests", "dependencyConditions": ["Succeeded"] }
+                ],
+                "typeProperties": {
+                    "variableName": "pipelineReturnValue",
+                    "value": [
+                        { "key": "rowsDispatched", "value": { "type": "Expression", "content": "@length(activity('LKP_TributeRequests').output.value)" } }
+                    ],
+                    "setSystemVariable": true
+                }
+            }
+        ],
+        "concurrency": 1,
+        "parameters": {
+            "PipelineId": { "type": "string" },
+            "SourceInstance": { "type": "string" },
+            "EntityId": { "type": "string" },
+            "TestRowsPerCombo": { "type": "int" },
+            "AllowDevCreate": { "type": "bool", "defaultValue": false }
+        },
+        "folder": { "name": "Dynamics" }
+    }
+}
