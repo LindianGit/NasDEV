@@ -4,6 +4,44 @@
         "description": "Child pipeline called by PL_D365_Writeback once per entity. Reads pending requests from VW_D365_REQUESTS and dispatches each to the Dataverse Web API. Authenticates via the factory managed identity (Application User in D365) -- no OAuth token is required or passed in. A successful POST's GUID is captured before being logged as a success: the DEV Enquiry, Donor Commitment, Address Change, Consent, Postcode, Exclusion List, Direct Debit recovery, Direct Debit link and Payment Method tests use isolated tracking; other routes use XREF. A capture failure is logged as XREF_CAPTURE_FAILED, never a plain success. Every outcome is logged via SP_D365_LOG_RESPONSE, including a best-effort parse of the real HTTP status out of a failed WebActivity error message.",
         "activities": [
             {
+                "name": "IF_DonorCommitmentFullLoad",
+                "description": "Runs the bounded DEV Donor Commitment batch in its own pipeline.",
+                "type": "IfCondition",
+                "dependsOn": [],
+                "typeProperties": {
+                    "expression": { "value": "@equals(pipeline().parameters.PipelineId, 'D365_DONORCOMMITMENT_FULL_DEV')", "type": "Expression" },
+                    "ifTrueActivities": [
+                        {
+                            "name": "EP_DonorCommitmentFullLoad",
+                            "type": "ExecutePipeline",
+                            "dependsOn": [],
+                            "typeProperties": {
+                                "pipeline": { "referenceName": "PL_D365_DONORCOMMITMENT_FULL_DEV", "type": "PipelineReference" },
+                                "waitOnCompletion": true,
+                                "parameters": {
+                                    "PipelineId": { "value": "@pipeline().parameters.PipelineId", "type": "Expression" },
+                                    "SourceInstance": { "value": "@pipeline().parameters.SourceInstance", "type": "Expression" },
+                                    "EntityId": { "value": "@pipeline().parameters.EntityId", "type": "Expression" },
+                                    "TestRowsPerCombo": { "value": "@pipeline().parameters.TestRowsPerCombo", "type": "Expression" },
+                                    "ParentRunId": { "value": "@pipeline().RunId", "type": "Expression" }
+                                }
+                            }
+                        },
+                        {
+                            "name": "SET_DonorCommitmentRowsDispatched",
+                            "type": "SetVariable",
+                            "dependsOn": [
+                                { "activity": "EP_DonorCommitmentFullLoad", "dependencyConditions": ["Succeeded"] }
+                            ],
+                            "typeProperties": {
+                                "variableName": "donorcommitment_rows_dispatched",
+                                "value": { "value": "@string(activity('EP_DonorCommitmentFullLoad').output.pipelineReturnValue.rowsDispatched)", "type": "Expression" }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
                 "name": "IF_MembershipPartialLoad",
                 "description": "Runs the bounded DEV Membership batch in its own pipeline.",
                 "type": "IfCondition",
@@ -2077,7 +2115,7 @@
                 "userProperties": [],
                 "typeProperties": {
                     "items": {
-                        "value": "@if(equals(pipeline().parameters.PipelineId, 'D365_MEMBERSHIP_FULL_DEV'), json('[]'), if(equals(pipeline().parameters.PipelineId, 'D365_EVENTPARTICIPANT_FULL_DEV'), json('[]'), if(equals(pipeline().parameters.PipelineId, 'D365_MEMBERSHIPCATEGORY_FULL_DEV'), json('[]'), if(equals(pipeline().parameters.PipelineId, 'D365_PACKAGE_FULL_DEV'), json('[]'), if(equals(pipeline().parameters.PipelineId, 'D365_APPEAL_FULL_DEV'), json('[]'), if(or(or(equals(pipeline().parameters.PipelineId, 'D365_EVENT_BATCH'), equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_FULL_DEV')), or(equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_PREFLIGHT_TEST_DEV'), equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_LIVE_TEST_DEV'))), json('[]'), activity('LKP_GetRequests').output.value))))))",
+                        "value": "@if(equals(pipeline().parameters.PipelineId, 'D365_DONORCOMMITMENT_FULL_DEV'), json('[]'), if(equals(pipeline().parameters.PipelineId, 'D365_MEMBERSHIP_FULL_DEV'), json('[]'), if(equals(pipeline().parameters.PipelineId, 'D365_EVENTPARTICIPANT_FULL_DEV'), json('[]'), if(equals(pipeline().parameters.PipelineId, 'D365_MEMBERSHIPCATEGORY_FULL_DEV'), json('[]'), if(equals(pipeline().parameters.PipelineId, 'D365_PACKAGE_FULL_DEV'), json('[]'), if(equals(pipeline().parameters.PipelineId, 'D365_APPEAL_FULL_DEV'), json('[]'), if(or(or(equals(pipeline().parameters.PipelineId, 'D365_EVENT_BATCH'), equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_FULL_DEV')), or(equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_PREFLIGHT_TEST_DEV'), equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_LIVE_TEST_DEV'))), json('[]'), activity('LKP_GetRequests').output.value)))))))",
                         "type": "Expression"
                     },
                     "isSequential": false,
@@ -2700,6 +2738,10 @@
                 "type": "SetVariable",
                 "dependsOn": [
                     {
+                        "activity": "IF_DonorCommitmentFullLoad",
+                        "dependencyConditions": ["Succeeded"]
+                    },
+                    {
                         "activity": "IF_MembershipPartialLoad",
                         "dependencyConditions": ["Succeeded"]
                     },
@@ -2768,7 +2810,7 @@
                             "key": "rowsDispatched",
                             "value": {
                                 "type": "Expression",
-                                "content": "@if(equals(pipeline().parameters.PipelineId, 'D365_MEMBERSHIP_FULL_DEV'), int(variables('membership_rows_dispatched')), if(equals(pipeline().parameters.PipelineId, 'D365_EVENTPARTICIPANT_FULL_DEV'), length(variables('eventparticipant_requests')), if(equals(pipeline().parameters.PipelineId, 'D365_MEMBERSHIPCATEGORY_FULL_DEV'), length(variables('membershipcategory_requests')), if(equals(pipeline().parameters.PipelineId, 'D365_PACKAGE_FULL_DEV'), length(variables('package_requests')), if(equals(pipeline().parameters.PipelineId, 'D365_APPEAL_FULL_DEV'), length(variables('appeal_requests')), if(or(equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_PREFLIGHT_TEST_DEV'), equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_LIVE_TEST_DEV')), 0, if(equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_FULL_DEV'), int(variables('campaign_rows_dispatched')), length(activity('LKP_GetRequests').output.value))))))))"
+                                "content": "@if(equals(pipeline().parameters.PipelineId, 'D365_DONORCOMMITMENT_FULL_DEV'), int(variables('donorcommitment_rows_dispatched')), if(equals(pipeline().parameters.PipelineId, 'D365_MEMBERSHIP_FULL_DEV'), int(variables('membership_rows_dispatched')), if(equals(pipeline().parameters.PipelineId, 'D365_EVENTPARTICIPANT_FULL_DEV'), length(variables('eventparticipant_requests')), if(equals(pipeline().parameters.PipelineId, 'D365_MEMBERSHIPCATEGORY_FULL_DEV'), length(variables('membershipcategory_requests')), if(equals(pipeline().parameters.PipelineId, 'D365_PACKAGE_FULL_DEV'), length(variables('package_requests')), if(equals(pipeline().parameters.PipelineId, 'D365_APPEAL_FULL_DEV'), length(variables('appeal_requests')), if(or(equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_PREFLIGHT_TEST_DEV'), equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_LIVE_TEST_DEV')), 0, if(equals(pipeline().parameters.PipelineId, 'D365_CAMPAIGN_FULL_DEV'), int(variables('campaign_rows_dispatched')), length(activity('LKP_GetRequests').output.value)))))))))"
                             }
                         },
                         {
@@ -2811,6 +2853,10 @@
             }
         },
         "variables": {
+            "donorcommitment_rows_dispatched": {
+                "type": "String",
+                "defaultValue": "0"
+            },
             "membership_rows_dispatched": {
                 "type": "String",
                 "defaultValue": "0"

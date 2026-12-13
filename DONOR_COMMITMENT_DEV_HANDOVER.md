@@ -1,5 +1,67 @@
 # Donor Commitment DEV pilot handover
 
+## Donor Commitment partial load: 13 December 2026
+
+The user compiled the latest preview, create-once tracking table, request
+view and tracking procedures in Snowflake DEV, and validated the child and
+dispatcher pipelines in ADF DEV. The request view returned 159 eligible
+pledges before dispatch. The first bounded batch contained one record:
+
+| Item | Result |
+|---|---|
+| RE pledge ID | `3944` |
+| RE donor | The Baily Thomas Charitable Fund |
+| Amount | GBP 30,000 |
+| RE status / Dynamics Status Reason | Terminated / Cancelled |
+| Dynamics ID | `81533674-0ef7-f111-a2d0-7c1e5202a949` |
+| Dispatcher run ID | `fe1e7291-1278-4035-be34-bdfca2abf466` |
+| Tracking | `CREATED`; one matching Dynamics XREF |
+
+The user reported ADF success and confirmed the Dynamics record exists,
+with Source ID `3944`, Total Amount 30,000 and Status Reason Cancelled.
+The user's browser API readback returned HTTP 401; the live donor lookup,
+currency and separate writeback audit were not independently verified.
+Do not rerun this create.
+
+The DEV request maps the pledge ID to Source ID, resolves its constituent
+to one Dynamics Contact or Account, sends the pledge amount, and binds
+the GBP currency. The user approved these DEV status mappings:
+
+| RE status | Dynamics Status Reason | Status code | State code |
+|---|---|---:|---:|
+| Active | In Progress | 844060005 | 0 |
+| Completed | Completed | 844060000 | 0 |
+| Cancelled | Cancelled | 844060001 | 0 |
+| Terminated | Cancelled | 844060001 | 0 |
+
+The workbook's migration-flagged fields still omitted are Appeal, Book
+Date, Originating Campaign, Restriction, Total Amount Paid and Record
+Created On. Pledge `DATE` and Gift `GIFTDATE` are possible Book Date
+sources; Gift `DATEADDED` is available for Record Created On. These
+mappings are not confirmed. The commented Book Date example is not an
+active mapping. The preview is pledge-only and excludes possible gift-only
+legacies. Omitted mappings do not prevent the bounded DEV load.
+
+Local definitions:
+
+- [Preview](./INTEGRATION_DB/DYNAMICS/Views/VW_D365_DONORCOMMITMENT_FULL_PREVIEW_DEV.sql)
+- [Request view](./INTEGRATION_DB/DYNAMICS/Views/VW_D365_DONORCOMMITMENT_FULL_REQUESTS_DEV.sql)
+- [Tracking table](./MDM_DB/GOLD/Tables/DONORCOMMITMENT_FULL_TRACKING_DEV.sql)
+- [Tracking procedures](./MDM_DB/GOLD/Procedures/SP_DONORCOMMITMENT_FULL_TRACKING_DEV.sql)
+- [ADF child](<./ADF Pipeline/Dynamics/PL_D365_DONORCOMMITMENT_FULL_DEV.json>)
+- [Dispatcher](<./ADF Pipeline/Dynamics/PL_D365_DISPATCHREQUESTS.json>)
+
+The child supports sequential batches of 1 to 10, not an uncapped full
+load. The user chose to move to another object rather than run another
+Donor Commitment batch now. Use one writer only. Live duplicate checks
+match `mha_sourceid` and cannot detect existing records lacking that
+source ID. After any failed or uncertain run, reconcile the whole batch
+before retrying: later sequential iterations can still execute. Never
+replace or clear the tracking table.
+
+The earlier real pilot pledge `3109774` remains held for reconciliation
+and must not be recreated. The earlier pilot details below are historical.
+
 ## Status at 1 December 2026
 
 One real RE CAF voucher pledge was used to create a minimal Donor Commitment
@@ -214,10 +276,10 @@ columns, not confirmed RE source mappings.
 | 2180 | Donor | FS Pledge / Constituent ID, Dynamics ID derived from Contact/Account | Confirm RE donor link and handling of missing, merged or ambiguous donors. |
 | 2184 | Donor Commitment ID | GUID field; comment describes active CAF vouchers and legacies not yet pay-cash | Which gift types, statuses and historical periods are in scope? How is an outstanding commitment identified? |
 | 2192 | Restriction | Lookup to designation table | Which RE source determines restriction, especially for multiple splits? Confirm the current Dynamics field. |
-| 2199 | Total Amount | FS Pledge / Amount; comment also mentions legacy gifts | Confirm RE source, currency and handling of adjustments and multiple currencies. |
+| 2199 | Total Amount | FS Pledge / Amount; comment also mentions legacy gifts | DEV uses pledge amount and GBP; confirm handling of adjustments and gift-only legacies. |
 | 2201 | Total Amount Paid | No source mapping populated | How should paid totals be derived and reconciled, including partial payments, refunds and write-offs? |
 | 2204 | Record Created On | FS Gift / Date Added | Should RE Date Added be preserved, and with what timezone rule? |
-| 2211 | Status Reason | FS Gift / Gift status | Approve the RE-to-Dynamics status mapping, including Active, Completed, Cancelled and Terminated. |
+| 2211 | Status Reason | FS Gift / Gift status | DEV mapping was approved as shown above; confirm any later business changes. |
 
 Additional decisions:
 
@@ -241,11 +303,11 @@ Additional decisions:
 8. Agree change handling until RE retirement: creates, updates, payments,
    cancellations, deletions and field ownership.
 
-Existing reference logic is not business approval:
+Reference logic and load gates:
 
-- [Proposed pledge status mapping](./INTEGRATION_DB/DYNAMICS/Views/VW_D365_REF_PLEDGE_STATUS.sql)
-  proposes Active -> In Progress, Completed -> Completed, Cancelled ->
-  Cancelled, and Terminated -> Cancelled.
+- [Pledge status mapping](./INTEGRATION_DB/DYNAMICS/Views/VW_D365_REF_PLEDGE_STATUS.sql)
+  contains the mappings approved for DEV above; its existing notes still
+  describe them as proposed.
 - [Load gates](./INTEGRATION_DB/DYNAMICS/Views/VW_D365_REF_LOAD_GATE.sql)
   retain open `GIFT_TYPE_SCOPE` and `PLEDGE_STATUS_TERMINATED` decisions.
   They were not changed. The separately approved fixed pilot is not a
@@ -269,8 +331,8 @@ Existing reference logic is not business approval:
 - Obtain the ADF run ID and inspect the matching writeback audit/state.
 - Export the deployed Snowflake definitions into the repository when
   requested, preserving owner/grant and existing-object safety.
-- Resolve mappings, then build a separate generalised held-first preview
-  and request flow. Do not remove fixed guards from this pilot to bulk load.
+- The separate held-first preview and request flow now exist for bounded
+  DEV pledge batches. Do not remove fixed guards from this pilot to bulk load.
 - Validate dates, amounts, currency, donor/reference coverage, safe reruns,
   uncertain-result recovery and bounded batches before a full DEV load.
 
@@ -280,5 +342,6 @@ Existing reference logic is not business approval:
 > using a real RE CAF voucher pledge for GBP 100. The amount, donor link,
 > source identity and test Draft status were verified, and the Dynamics ID
 > was captured in Snowflake. This proves the minimal create-and-capture
-> process. Full loading remains subject to scope, source mapping, status,
-> financial reconciliation and automation decisions listed above.
+> process. A separate bounded pledge load has since created and tracked one
+> further DEV record; broader loading remains subject to the limitations and
+> outstanding mappings listed above.
