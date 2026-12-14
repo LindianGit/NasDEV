@@ -3,6 +3,9 @@
 I used this approach when converting migration pilots to full loads:
 
 - Start with the existing pilot and reuse its proven components.
+- For mappings, consult both the [current WIP workbook](<./NAS DM Source to Target Mappings Current WIP 1.xlsx>)
+  and the [new workbook](<./NAS Source to Target Mappings New.xlsx>).
+  Identify any differences and seek confirmation rather than silently choosing.
 - Map fields with suitable sources. Omit fields without confirmed mappings;
   revisit them later without delaying the load.
 - Reuse established evidence. Do not repeat checks unless something has

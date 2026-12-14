@@ -1,0 +1,662 @@
+{
+    "name":  "PL_D365_CANVASSER_FULL_DEV",
+    "properties":  {
+        "description":  "Standalone sequential DEV Canvasser creates; duplicate customer records are held. Create gate defaults off.",
+        "activities":  [
+            {
+                "name":  "LKP_CanvasserRequests",
+                "type":  "Lookup",
+                "dependsOn":  [
+                ],
+                "policy":  {
+                    "timeout":  "0.00:10:00",
+                    "retry":  0,
+                    "secureInput":  true,
+                    "secureOutput":  true
+                },
+                "typeProperties":  {
+                    "source":  {
+                        "type":  "SnowflakeV2Source",
+                        "query":  {
+                            "value":  "SELECT RE_RELATIONSHIP_ID, RE_CANVASSER_EMAIL, CUSTOMER_D365_ID, REQUEST_URL, REQUEST_BODY, PAYLOAD_MD5, REQUEST_MD5, GOLDEN_RECORD_ID, COUNT(*) OVER () AS READY_REQUEST_COUNT FROM INTEGRATION_DB.DYNAMICS.VW_D365_CANVASSER_FULL_REQUESTS_DEV WHERE RE_RELATIONSHIP_ID >= @{if(greater(pipeline().parameters.FirstRelationshipId, 0), string(pipeline().parameters.FirstRelationshipId), '1')} AND (@{if(equals(pipeline().parameters.LastRelationshipId, 0), 'TRUE', 'FALSE')} OR RE_RELATIONSHIP_ID <= @{if(greater(pipeline().parameters.LastRelationshipId, 0), string(pipeline().parameters.LastRelationshipId), '1')}) QUALIFY ROW_NUMBER() OVER (ORDER BY RE_RELATIONSHIP_ID) <= @{if(and(greater(pipeline().parameters.TestRowsPerCombo, 0), lessOrEquals(pipeline().parameters.TestRowsPerCombo, 10)), string(pipeline().parameters.TestRowsPerCombo), '1')}",
+                            "type":  "Expression"
+                        },
+                        "exportSettings":  {
+                            "type":  "SnowflakeExportCopyCommand"
+                        },
+                        "treatDecimalAsString":  true
+                    },
+                    "dataset":  {
+                        "referenceName":  "DS_Snowflake_Metadata",
+                        "type":  "DatasetReference"
+                    },
+                    "firstRowOnly":  false
+                }
+            },
+            {
+                "name":  "SCR_ValidateCanvasserRequests",
+                "type":  "Script",
+                "dependsOn":  [
+                    {
+                        "activity":  "LKP_CanvasserRequests",
+                        "dependencyConditions":  [
+                            "Succeeded"
+                        ]
+                    }
+                ],
+                "policy":  {
+                    "timeout":  "0.00:05:00",
+                    "retry":  0,
+                    "secureInput":  true,
+                    "secureOutput":  true
+                },
+                "linkedServiceName":  {
+                    "referenceName":  "LS_Snowflake",
+                    "type":  "LinkedServiceReference"
+                },
+                "typeProperties":  {
+                    "scripts":  [
+                        {
+                            "type":  "NonQuery",
+                            "text":  {
+                                "value":  "EXECUTE IMMEDIATE $$ DECLARE INVALID_REQUEST EXCEPTION (-20001, 'Canvasser requires an approved DEV gate, valid ID range, DEV/CANVASSER, 1 to 10 requests and a nonempty complete lookup.'); BEGIN IF (@{if(equals(pipeline().parameters.AllowDevCreate, true), '1', '0')} <> 1 OR @{if(and(equals(pipeline().parameters.PipelineId, 'D365_CANVASSER_FULL_DEV'), and(equals(pipeline().parameters.SourceInstance, 'SNOWFLAKE_DEV'), and(equals(pipeline().parameters.EntityId, 'CANVASSER'), and(not(empty(pipeline().RunId)), and(greater(pipeline().parameters.TestRowsPerCombo, 0), lessOrEquals(pipeline().parameters.TestRowsPerCombo, 10)))))), '1', '0')} <> 1 OR @{if(and(greater(pipeline().parameters.FirstRelationshipId, 0), or(equals(pipeline().parameters.LastRelationshipId, 0), greaterOrEquals(pipeline().parameters.LastRelationshipId, pipeline().parameters.FirstRelationshipId))), '0', '1')} <> 0 OR @{length(activity('LKP_CanvasserRequests').output.value)} = 0 OR @{length(activity('LKP_CanvasserRequests').output.value)} <> LEAST(@{if(empty(activity('LKP_CanvasserRequests').output.value), '0', string(first(activity('LKP_CanvasserRequests').output.value).READY_REQUEST_COUNT))}, @{pipeline().parameters.TestRowsPerCombo})) THEN RAISE INVALID_REQUEST; END IF; END; $$;",
+                                "type":  "Expression"
+                            }
+                        }
+                    ],
+                    "scriptBlockExecutionTimeout":  "00:05:00"
+                }
+            },
+            {
+                "name":  "FE_CanvasserRequests",
+                "description":  "Sequential creates; reconcile the entire batch after any failure.",
+                "type":  "ForEach",
+                "dependsOn":  [
+                    {
+                        "activity":  "SCR_ValidateCanvasserRequests",
+                        "dependencyConditions":  [
+                            "Succeeded"
+                        ]
+                    }
+                ],
+                "typeProperties":  {
+                    "items":  {
+                        "value":  "@activity('LKP_CanvasserRequests').output.value",
+                        "type":  "Expression"
+                    },
+                    "isSequential":  true,
+                    "activities":  [
+                        {
+                            "name":  "WEB_CanvasserCustomer",
+                            "type":  "WebActivity",
+                            "dependsOn":  [
+                            ],
+                            "policy":  {
+                                "timeout":  "0.00:02:00",
+                                "retry":  0,
+                                "secureInput":  true,
+                                "secureOutput":  true
+                            },
+                            "typeProperties":  {
+                                "method":  "GET",
+                                "headers":  {
+                                    "Accept":  "application/json",
+                                    "OData-MaxVersion":  "4.0",
+                                    "OData-Version":  "4.0"
+                                },
+                                "url":  {
+                                    "value":  "@concat('https://nasdatamig.crm11.dynamics.com/api/data/v9.2/contacts(', item().CUSTOMER_D365_ID, ')?$select=contactid,statecode')",
+                                    "type":  "Expression"
+                                },
+                                "authentication":  {
+                                    "resource":  "https://nasdatamig.crm11.dynamics.com",
+                                    "credential":  {
+                                        "referenceName":  "cred-mi-prod-df",
+                                        "type":  "CredentialReference"
+                                    }
+                                }
+                            }
+                        },
+                        {
+                            "name":  "WEB_CanvasserPreflight",
+                            "type":  "WebActivity",
+                            "dependsOn":  [
+                            ],
+                            "policy":  {
+                                "timeout":  "0.00:02:00",
+                                "retry":  0,
+                                "secureInput":  true,
+                                "secureOutput":  true
+                            },
+                            "typeProperties":  {
+                                "method":  "GET",
+                                "headers":  {
+                                    "Accept":  "application/json",
+                                    "OData-MaxVersion":  "4.0",
+                                    "OData-Version":  "4.0"
+                                },
+                                "url":  {
+                                    "value":  "@concat(item().REQUEST_URL, '?$select=mhnas_canvasserid&$top=1&$filter=', uriComponent(concat('_mhnas_customer_value eq ', string(item().CUSTOMER_D365_ID))))",
+                                    "type":  "Expression"
+                                },
+                                "authentication":  {
+                                    "resource":  "https://nasdatamig.crm11.dynamics.com",
+                                    "credential":  {
+                                        "referenceName":  "cred-mi-prod-df",
+                                        "type":  "CredentialReference"
+                                    }
+                                }
+                            }
+                        },
+                        {
+                            "name":  "SCR_ValidateCanvasserLive",
+                            "type":  "Script",
+                            "dependsOn":  [
+                                {
+                                    "activity":  "WEB_CanvasserCustomer",
+                                    "dependencyConditions":  [
+                                        "Succeeded"
+                                    ]
+                                },
+                                {
+                                    "activity":  "WEB_CanvasserPreflight",
+                                    "dependencyConditions":  [
+                                        "Succeeded"
+                                    ]
+                                }
+                            ],
+                            "policy":  {
+                                "timeout":  "0.00:05:00",
+                                "retry":  0,
+                                "secureInput":  true,
+                                "secureOutput":  true
+                            },
+                            "linkedServiceName":  {
+                                "referenceName":  "LS_Snowflake",
+                                "type":  "LinkedServiceReference"
+                            },
+                            "typeProperties":  {
+                                "scripts":  [
+                                    {
+                                        "type":  "NonQuery",
+                                        "text":  {
+                                            "value":  "EXECUTE IMMEDIATE $$ DECLARE LIVE_CONFLICT EXCEPTION (-20001, 'Canvasser customer is not active and matched or duplicate check is incomplete.'); BEGIN IF (@{if(and(and(equals(toLower(string(activity('WEB_CanvasserCustomer').output.contactid)), toLower(string(item().CUSTOMER_D365_ID))), equals(string(activity('WEB_CanvasserCustomer').output.statecode), '0')), not(and(equals(length(activity('WEB_CanvasserPreflight').output.value), 0), contains(activity('WEB_CanvasserPreflight').output, concat(uriComponentToString('%40'), 'odata.nextLink'))))), '0', '1')} <> 0) THEN RAISE LIVE_CONFLICT; END IF; END; $$;",
+                                            "type":  "Expression"
+                                        }
+                                    }
+                                ],
+                                "scriptBlockExecutionTimeout":  "00:05:00"
+                            }
+                        },
+                        {
+                            "name": "IF_CanvasserUserLookup",
+                            "type": "IfCondition",
+                            "dependsOn": [
+                                { "activity": "SCR_ValidateCanvasserLive", "dependencyConditions": ["Succeeded"] }
+                            ],
+                            "typeProperties": {
+                                "expression": {
+                                    "value": "@and(not(empty(item().RE_CANVASSER_EMAIL)), equals(length(activity('WEB_CanvasserPreflight').output.value), 0))",
+                                    "type": "Expression"
+                                },
+                                "ifTrueActivities": [
+                                    {
+                                        "name": "WEB_CanvasserUser",
+                                        "type": "WebActivity",
+                                        "dependsOn": [],
+                                        "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                                        "typeProperties": {
+                                            "method": "GET",
+                                            "headers": { "Accept": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0" },
+                                            "url": {
+                                                "value": "@concat('https://nasdatamig.crm11.dynamics.com/api/data/v9.2/systemusers?$select=systemuserid,internalemailaddress,isdisabled&$top=2&$filter=', uriComponent(concat('isdisabled eq false and internalemailaddress eq ''', replace(item().RE_CANVASSER_EMAIL, '''', ''''''), '''')))",
+                                                "type": "Expression"
+                                            },
+                                            "authentication": { "resource": "https://nasdatamig.crm11.dynamics.com", "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" } }
+                                        }
+                                    },
+                                    {
+                                        "name": "SCR_ValidateCanvasserUser",
+                                        "type": "Script",
+                                        "dependsOn": [
+                                            { "activity": "WEB_CanvasserUser", "dependencyConditions": ["Succeeded"] }
+                                        ],
+                                        "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                                        "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                                        "typeProperties": {
+                                            "scripts": [
+                                                {
+                                                    "type": "NonQuery",
+                                                    "text": {
+                                                        "value": "EXECUTE IMMEDIATE $$ DECLARE USER_CHECK_FAILED EXCEPTION (-20001, 'Canvasser User lookup is incomplete or returned an inconsistent match.'); BEGIN IF (@{if(contains(activity('WEB_CanvasserUser').output, concat(uriComponentToString('%40'), 'odata.nextLink')), '1', if(greater(length(activity('WEB_CanvasserUser').output.value), 1), '0', if(equals(length(activity('WEB_CanvasserUser').output.value), 0), '0', if(and(equals(toLower(trim(string(first(activity('WEB_CanvasserUser').output.value).internalemailaddress))), item().RE_CANVASSER_EMAIL), equals(toLower(string(first(activity('WEB_CanvasserUser').output.value).isdisabled)), 'false')), '0', '1'))))} <> 0) THEN RAISE USER_CHECK_FAILED; END IF; END; $$;",
+                                                        "type": "Expression"
+                                                    }
+                                                }
+                                            ],
+                                            "scriptBlockExecutionTimeout": "00:05:00"
+                                        }
+                                    },
+                                    {
+                                        "name": "SET_CanvasserMatchedUser",
+                                        "type": "SetVariable",
+                                        "dependsOn": [
+                                            { "activity": "SCR_ValidateCanvasserUser", "dependencyConditions": ["Succeeded"] }
+                                        ],
+                                        "typeProperties": {
+                                            "variableName": "CanvasserUserGuid",
+                                            "value": {
+                                                "value": "@if(equals(length(activity('WEB_CanvasserUser').output.value), 1), string(first(activity('WEB_CanvasserUser').output.value).systemuserid), '')",
+                                                "type": "Expression"
+                                            }
+                                        }
+                                    }
+                                ],
+                                "ifFalseActivities": [
+                                    {
+                                        "name": "SET_CanvasserNoUser",
+                                        "type": "SetVariable",
+                                        "dependsOn": [],
+                                        "typeProperties": { "variableName": "CanvasserUserGuid", "value": "" }
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "name":  "IF_CanvasserDuplicate",
+                            "type":  "IfCondition",
+                            "dependsOn":  [
+                                {
+                                    "activity":  "IF_CanvasserUserLookup",
+                                    "dependencyConditions":  [
+                                        "Succeeded"
+                                    ]
+                                }
+                            ],
+                            "typeProperties":  {
+                                "expression":  {
+                                    "value":  "@greater(length(activity('WEB_CanvasserPreflight').output.value), 0)",
+                                    "type":  "Expression"
+                                },
+                                "ifTrueActivities":  [
+                                    {
+                                        "name":  "SCR_HoldCanvasserDuplicate",
+                                        "type":  "Script",
+                                        "dependsOn":  [
+                                        ],
+                                        "policy":  {
+                                            "timeout":  "0.00:05:00",
+                                            "retry":  0,
+                                            "secureInput":  true,
+                                            "secureOutput":  true
+                                        },
+                                        "linkedServiceName":  {
+                                            "referenceName":  "LS_Snowflake",
+                                            "type":  "LinkedServiceReference"
+                                        },
+                                        "typeProperties":  {
+                                            "scripts":  [
+                                                {
+                                                    "type":  "NonQuery",
+                                                    "text":  {
+                                                        "value":  "CALL MDM_DB.GOLD.SP_RESERVE_CANVASSER_FULL_DEV(@{item().RE_RELATIONSHIP_ID}, '@{item().REQUEST_MD5}', '@{replace(pipeline().RunId, '''', '''''')}', 'HOLD_DUPLICATE', NULL);",
+                                                        "type":  "Expression"
+                                                    }
+                                                }
+                                            ],
+                                            "scriptBlockExecutionTimeout":  "00:05:00"
+                                        }
+                                    }
+                                ],
+                                "ifFalseActivities":  [
+                                    {
+                                        "name":  "SCR_StartCanvasser",
+                                        "type":  "Script",
+                                        "dependsOn":  [
+                                        ],
+                                        "policy":  {
+                                            "timeout":  "0.00:05:00",
+                                            "retry":  0,
+                                            "secureInput":  true,
+                                            "secureOutput":  true
+                                        },
+                                        "linkedServiceName":  {
+                                            "referenceName":  "LS_Snowflake",
+                                            "type":  "LinkedServiceReference"
+                                        },
+                                        "typeProperties":  {
+                                            "scripts":  [
+                                                {
+                                                    "type":  "NonQuery",
+                                                    "text":  {
+                                                        "value":  "CALL MDM_DB.GOLD.SP_RESERVE_CANVASSER_FULL_DEV(@{item().RE_RELATIONSHIP_ID}, '@{item().REQUEST_MD5}', '@{replace(pipeline().RunId, '''', '''''')}', 'STARTED', '@{replace(variables('CanvasserUserGuid'), '''', '''''')}');",
+                                                        "type":  "Expression"
+                                                    }
+                                                }
+                                            ],
+                                            "scriptBlockExecutionTimeout":  "00:05:00"
+                                        }
+                                    },
+                                    {
+                                        "name":  "WEB_PostCanvasser",
+                                        "type":  "WebActivity",
+                                        "dependsOn":  [
+                                            {
+                                                "activity":  "SCR_StartCanvasser",
+                                                "dependencyConditions":  [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        ],
+                                        "policy":  {
+                                            "timeout":  "0.00:02:00",
+                                            "retry":  0,
+                                            "secureInput":  true,
+                                            "secureOutput":  true
+                                        },
+                                        "typeProperties":  {
+                                            "method":  "POST",
+                                            "headers":  {
+                                                "Accept":  "application/json",
+                                                "Content-Type":  "application/json",
+                                                "OData-MaxVersion":  "4.0",
+                                                "OData-Version":  "4.0",
+                                                "Prefer":  "return=representation"
+                                            },
+                                            "url":  {
+                                                "value":  "@concat(item().REQUEST_URL, '?$select=mhnas_canvasserid')",
+                                                "type":  "Expression"
+                                            },
+                                            "body":  {
+                                                "value":  "@if(empty(variables('CanvasserUserGuid')), item().REQUEST_BODY, union(json(string(item().REQUEST_BODY)), json(concat('{\"mhnas_Canvasser@odata.bind\":\"/systemusers(', variables('CanvasserUserGuid'), ')\"}'))))",
+                                                "type":  "Expression"
+                                            },
+                                            "authentication":  {
+                                                "resource":  "https://nasdatamig.crm11.dynamics.com",
+                                                "credential":  {
+                                                    "referenceName":  "cred-mi-prod-df",
+                                                    "type":  "CredentialReference"
+                                                }
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "name":  "SCR_CaptureCanvasser",
+                                        "type":  "Script",
+                                        "dependsOn":  [
+                                            {
+                                                "activity":  "WEB_PostCanvasser",
+                                                "dependencyConditions":  [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        ],
+                                        "policy":  {
+                                            "timeout":  "0.00:05:00",
+                                            "retry":  0,
+                                            "secureInput":  true,
+                                            "secureOutput":  true
+                                        },
+                                        "linkedServiceName":  {
+                                            "referenceName":  "LS_Snowflake",
+                                            "type":  "LinkedServiceReference"
+                                        },
+                                        "typeProperties":  {
+                                            "scripts":  [
+                                                {
+                                                    "type":  "NonQuery",
+                                                    "text":  {
+                                                        "value":  "CALL MDM_DB.GOLD.SP_CAPTURE_CANVASSER_FULL_DEV(@{item().RE_RELATIONSHIP_ID}, '@{replace(string(activity('WEB_PostCanvasser').output.mhnas_canvasserid), '''', '''''')}', '@{replace(pipeline().RunId, '''', '''''')}');",
+                                                        "type":  "Expression"
+                                                    }
+                                                }
+                                            ],
+                                            "scriptBlockExecutionTimeout":  "00:05:00"
+                                        }
+                                    },
+                                    {
+                                        "name":  "SCR_LogCanvasserSuccess",
+                                        "type":  "Script",
+                                        "dependsOn":  [
+                                            {
+                                                "activity":  "SCR_CaptureCanvasser",
+                                                "dependencyConditions":  [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        ],
+                                        "policy":  {
+                                            "timeout":  "0.00:05:00",
+                                            "retry":  0,
+                                            "secureInput":  true,
+                                            "secureOutput":  true
+                                        },
+                                        "linkedServiceName":  {
+                                            "referenceName":  "LS_Snowflake",
+                                            "type":  "LinkedServiceReference"
+                                        },
+                                        "typeProperties":  {
+                                            "scripts":  [
+                                                {
+                                                    "type":  "NonQuery",
+                                                    "text":  {
+                                                        "value":  "CALL MDM_DB.GOLD.SP_LOG_CANVASSER_FULL_DEV(@{item().RE_RELATIONSHIP_ID}, '@{replace(pipeline().RunId, '''', '''''')}', 201, NULL, NULL);",
+                                                        "type":  "Expression"
+                                                    }
+                                                }
+                                            ],
+                                            "scriptBlockExecutionTimeout":  "00:05:00"
+                                        }
+                                    },
+                                    {
+                                        "name":  "SCR_LogCanvasserPostFailure",
+                                        "type":  "Script",
+                                        "dependsOn":  [
+                                            {
+                                                "activity":  "WEB_PostCanvasser",
+                                                "dependencyConditions":  [
+                                                    "Failed"
+                                                ]
+                                            }
+                                        ],
+                                        "policy":  {
+                                            "timeout":  "0.00:05:00",
+                                            "retry":  0,
+                                            "secureInput":  true,
+                                            "secureOutput":  true
+                                        },
+                                        "linkedServiceName":  {
+                                            "referenceName":  "LS_Snowflake",
+                                            "type":  "LinkedServiceReference"
+                                        },
+                                        "typeProperties":  {
+                                            "scripts":  [
+                                                {
+                                                    "type":  "NonQuery",
+                                                    "text":  {
+                                                        "value":  "CALL MDM_DB.GOLD.SP_LOG_CANVASSER_FULL_DEV(@{item().RE_RELATIONSHIP_ID}, '@{replace(pipeline().RunId, '''', '''''')}', NULL, 'CANVASSER_CREATE_UNCERTAIN', 'Canvasser HTTP activity failed; inspect its error and reconcile Dynamics and tracking before retrying.');",
+                                                        "type":  "Expression"
+                                                    }
+                                                }
+                                            ],
+                                            "scriptBlockExecutionTimeout":  "00:05:00"
+                                        }
+                                    },
+                                    {
+                                        "name":  "FAIL_CanvasserPost",
+                                        "type":  "Fail",
+                                        "dependsOn":  [
+                                            {
+                                                "activity":  "SCR_LogCanvasserPostFailure",
+                                                "dependencyConditions":  [
+                                                    "Completed"
+                                                ]
+                                            }
+                                        ],
+                                        "typeProperties":  {
+                                            "message":  "Canvasser create failed or is uncertain. Reconcile before retrying; do not clear tracking.",
+                                            "errorCode":  "CANVASSER_CREATE_UNCERTAIN"
+                                        }
+                                    },
+                                    {
+                                        "name":  "SCR_LogCanvasserCaptureFailure",
+                                        "type":  "Script",
+                                        "dependsOn":  [
+                                            {
+                                                "activity":  "SCR_CaptureCanvasser",
+                                                "dependencyConditions":  [
+                                                    "Failed"
+                                                ]
+                                            }
+                                        ],
+                                        "policy":  {
+                                            "timeout":  "0.00:05:00",
+                                            "retry":  0,
+                                            "secureInput":  true,
+                                            "secureOutput":  true
+                                        },
+                                        "linkedServiceName":  {
+                                            "referenceName":  "LS_Snowflake",
+                                            "type":  "LinkedServiceReference"
+                                        },
+                                        "typeProperties":  {
+                                            "scripts":  [
+                                                {
+                                                    "type":  "NonQuery",
+                                                    "text":  {
+                                                        "value":  "CALL MDM_DB.GOLD.SP_LOG_CANVASSER_FULL_DEV(@{item().RE_RELATIONSHIP_ID}, '@{replace(pipeline().RunId, '''', '''''')}', 201, 'XREF_CAPTURE_FAILED', 'Canvasser create succeeded but capture failed. Reconcile before retrying.');",
+                                                        "type":  "Expression"
+                                                    }
+                                                }
+                                            ],
+                                            "scriptBlockExecutionTimeout":  "00:05:00"
+                                        }
+                                    },
+                                    {
+                                        "name":  "FAIL_CanvasserCapture",
+                                        "type":  "Fail",
+                                        "dependsOn":  [
+                                            {
+                                                "activity":  "SCR_LogCanvasserCaptureFailure",
+                                                "dependencyConditions":  [
+                                                    "Completed"
+                                                ]
+                                            }
+                                        ],
+                                        "typeProperties":  {
+                                            "message":  "Canvasser create succeeded but ID capture failed. Reconcile Dynamics, tracking and XREF; do not repeat the create.",
+                                            "errorCode":  "XREF_CAPTURE_FAILED"
+                                        }
+                                    },
+                                    {
+                                        "name":  "SET_NextCanvasserCreated",
+                                        "type":  "SetVariable",
+                                        "dependsOn":  [
+                                            {
+                                                "activity":  "SCR_LogCanvasserSuccess",
+                                                "dependencyConditions":  [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        ],
+                                        "typeProperties":  {
+                                            "variableName":  "NextCreated",
+                                            "value":  {
+                                                "value":  "@string(add(int(variables('Created')), 1))",
+                                                "type":  "Expression"
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "name":  "SET_CanvasserCreated",
+                                        "type":  "SetVariable",
+                                        "dependsOn":  [
+                                            {
+                                                "activity":  "SET_NextCanvasserCreated",
+                                                "dependencyConditions":  [
+                                                    "Succeeded"
+                                                ]
+                                            }
+                                        ],
+                                        "typeProperties":  {
+                                            "variableName":  "Created",
+                                            "value":  {
+                                                "value":  "@variables('NextCreated')",
+                                                "type":  "Expression"
+                                            }
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "name":  "SET_CanvasserReturn",
+                "type":  "SetVariable",
+                "dependsOn":  [
+                    {
+                        "activity":  "FE_CanvasserRequests",
+                        "dependencyConditions":  [
+                            "Succeeded"
+                        ]
+                    }
+                ],
+                "typeProperties":  {
+                    "variableName":  "pipelineReturnValue",
+                    "value":  [
+                        {
+                            "key":  "rowsDispatched",
+                            "value":  {
+                                "type":  "Expression",
+                                "content":  "@int(variables('Created'))"
+                            }
+                        }
+                    ],
+                    "setSystemVariable":  true
+                }
+            }
+        ],
+        "concurrency":  1,
+        "parameters":  {
+            "PipelineId":  {
+                "type":  "string"
+            },
+            "SourceInstance":  {
+                "type":  "string"
+            },
+            "EntityId":  {
+                "type":  "string"
+            },
+            "TestRowsPerCombo":  {
+                "type":  "int"
+            },
+            "FirstRelationshipId":  {
+                "type":  "int",
+                "defaultValue":  1
+            },
+            "LastRelationshipId":  {
+                "type":  "int",
+                "defaultValue":  0
+            },
+            "AllowDevCreate":  {
+                "type":  "bool",
+                "defaultValue":  false
+            }
+        },
+        "folder":  {
+            "name":  "Dynamics"
+        },
+        "variables":  {
+            "CanvasserUserGuid": { "type": "String", "defaultValue": "" },
+            "Created":  {
+                "type":  "String",
+                "defaultValue":  "0"
+            },
+            "NextCreated":  {
+                "type":  "String",
+                "defaultValue":  "0"
+            }
+        }
+    }
+}

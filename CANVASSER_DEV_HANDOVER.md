@@ -1,16 +1,17 @@
-# Canvasser DEV pilot handover
+# Canvasser DEV handover
 
 ## Status and scope
 
-This is a **one-record technical pilot**, not a full load or a confirmed
-business Canvasser assignment. All work and any further testing remain in
-DEV. Business rules, field mappings and the population to migrate are not
-yet agreed.
+The original pilot and a separate one-record partial load have created real
+source-backed Canvassers in DEV. The partial load's tracking and XREF IDs
+match, and the user confirmed the Contact and start date in Dynamics.
+These are provisional technical assignments, not a confirmed business
+population or a full-volume load.
 
-The user reported that the ADF DEV run succeeded. A Canvasser XREF result
-and Dynamics record readback have **not** yet been supplied, so the creation
-and captured Dynamics ID are not verified. A successful pipeline run alone
-does not prove a record was created; it may have processed no requests.
+The user reports applying the subsequent email-to-User matching change and
+chose not to test it yet. The changed route, Account binding, `ALL` path,
+full-volume execution and incremental updates remain untested. All work and
+any further testing remain in DEV.
 
 | Item | Value |
 |---|---|
@@ -51,7 +52,7 @@ not the live RE application.
    The user operated ADF DEV and reported success; publication status and
    equivalence to the local file are not confirmed here.
 
-### Pilot evidence
+### Original pilot evidence
 
 | Layer | Result |
 |---|---|
@@ -60,8 +61,8 @@ not the live RE application.
 | Proposed customer | RE `672036`; Dynamics Contact `f2df31e4-9be0-f111-84ea-70a8a575b5fc` |
 | Preview | `PILOT_CANDIDATE`; `PREVIEW_DISPATCH_ALLOWED = FALSE` |
 | Request | One POST with key `CANVASSER:189986` |
-| ADF DEV | User reported success; activity-level POST result not supplied |
-| XREF and Dynamics readback | Not yet supplied; create and ID capture unverified |
+| Create and XREF | HTTP 201 and Dynamics/XREF ID `0c57771d-c7e9-f111-84e9-7c1e5202a949` supplied |
+| Dynamics readback | API readback returned HTTP 401; the two lookups were not independently verified |
 
 The preview's `PREVIEW_DISPATCH_ALLOWED` is an informational false marker;
 the separate request view uses the preview status and its own guards. It is
@@ -84,30 +85,61 @@ The user ran with `PipelineId=D365_CANVASSER_PILOT`,
 `SourceInstance=SNOWFLAKE_DEV`, `EntityId=CANVASSER`, and
 `TestRowsPerCombo=1`.
 
-## Verify the pilot before any retry
+## Partial-load result
 
-First inspect the XREF:
+| Item | Result |
+|---|---|
+| Canonical / reciprocal RE relationship IDs | `269159` / `269287`; verified mutual and reversed |
+| RE Canvasser / customer | `30553` / `390057` |
+| Contact | `b26e725a-b8e0-f111-84ea-70a8a575b5fc` |
+| Start Date | `2016-03-14` |
+| Status | `CREATED` |
+| Dynamics ID and XREF | Both `9de5151e-e6f7-f111-a2d0-7c1e5202a949` |
+| Worker run ID | `5e006e73-6bb2-47d7-aee7-b206c530dd78` |
+| User confirmation | Contact and start date were present; no Canvasser name was displayed |
 
-```sql
-SELECT GOLDEN_RECORD_ID, SOURCE_SYSTEM, SOURCE_RECORD_ID
-FROM MDM_DB.GOLD.XREF
-WHERE GOLDEN_RECORD_ID = 'CANVASSER:189986'
-  AND SOURCE_SYSTEM = 'DYNAMICS';
-```
+This create used the earlier worker, which omitted the Canvasser User lookup.
+The later email-matching change does not update this existing record. Do not
+recreate either the pilot or this partial-load record.
 
-If there is exactly one valid Dynamics GUID, use it in the following
-read-only Dynamics DEV request, replacing `<DYNAMICS_GUID>`:
+## DEV load assets and operation
 
-```text
-GET https://nasdatamig.crm11.dynamics.com/api/data/v9.2/mhnas_canvassers(<DYNAMICS_GUID>)?$select=mhnas_canvasserid,_mhnas_canvasser_value,_mhnas_customer_value,mhnas_type
-```
+| Asset | Local definition |
+|---|---|
+| Create-once ledger | [Canvasser tracking](./MDM_DB/GOLD/Tables/CANVASSER_FULL_TRACKING_DEV.sql) |
+| Eligibility and pair preview | [Canvasser preview](./INTEGRATION_DB/DYNAMICS/Views/VW_D365_CANVASSER_FULL_PREVIEW_DEV.sql) |
+| Request payload | [Canvasser requests](./INTEGRATION_DB/DYNAMICS/Views/VW_D365_CANVASSER_FULL_REQUESTS_DEV.sql) |
+| Ledger upgrade, reserve, capture and audit | [Tracking procedures](./MDM_DB/GOLD/Procedures/SP_CANVASSER_FULL_TRACKING_DEV.sql) |
+| Sequential worker | [Canvasser worker](<./ADF Pipeline/Dynamics/PL_D365_CANVASSER_FULL_DEV.json>) |
+| Count-or-ALL controller | [Canvasser controller](<./ADF Pipeline/Dynamics/PL_D365_CANVASSER_FULL_CONTROLLER_DEV.json>) |
 
-Confirm the ID and both lookups against the pilot evidence above. Also
-inspect the ADF activity result and writeback audit. If XREF is missing,
-duplicated or does not agree with Dynamics, reconcile the live target,
-writeback state and ADF result before deciding what to do. Do **not** blindly
-retry a POST: it may have created a Dynamics record despite an uncertain
-response or missing XREF.
+The controller defaults to one record and create-off. It accepts a positive
+`RecordCount` or `ALL`, with sequential batches of up to 10. Set
+`FirstRelationshipId` and `LastRelationshipId`; zero for the latter means
+no upper bound. Only use one writer. `ALL` covers currently eligible records,
+not held records, and has not been tested.
+
+The preview uses the lower RE ID only for a unique, mutually referenced,
+reversed pair and checks both IDs for existing XREF, writeback and ledger
+rows. Other or ambiguous pairs are held. One flagged party is an approved
+provisional DEV candidate rule, not proof of a business assignment.
+Only uniquely resolved Contacts are enabled; Account binding remains held.
+
+The worker checks the live Contact and holds a candidate if that customer
+already has any Canvasser. This conservative rule can also hold legitimate
+additional assignments. It then seeks an active Dynamics User by the RE
+Canvasser's email. One matching User is added to the payload; no match or
+multiple matches in a complete response leaves the lookup blank. Failed,
+incomplete or inconsistent checks stop the run. The matching change is
+untested, and an email match is the agreed DEV rule, not a proven business
+identity rule.
+
+The ledger retains both relationship IDs, RE parties, customer, any matched
+User ID, status, run, hashes and created Dynamics ID. The procedures upgrade
+the existing ledger with a nullable User ID; **never recreate, replace or
+clear the ledger**. Reserve occurs before POST and capture writes the
+canonical XREF and ledger transactionally. After an uncertain or failed run,
+reconcile the whole last batch before retrying; do not blindly repeat POSTs.
 
 ## Implementation and limitations
 
@@ -123,10 +155,8 @@ constructs the minimal payload. It uses a fixed, manually verified System
 User ID. The request view restricts the DEV endpoint and uses writeback
 state and Dynamics XREF guards.
 
-These are not a full-load implementation. The guards do not query Dynamics
-for duplicates and do not provide atomic concurrency control. The view
-produces only a create POST, not an update. Do not remove the fixed filters
-and use it as a batch loader.
+The pilot views are fixed to one record and are not the full-load route.
+Do not remove their fixed filters and use them as a batch loader.
 
 The existing Connection view holds relationships involving a flagged
 canvasser. This is not proof that all such relationships belong in
@@ -135,24 +165,42 @@ two object populations before full loading.
 
 ## Workbook mapping and gaps
 
-Confirm the authoritative workbook and resolve each migration/sync field
-before a full load. A workbook `Y` is not the same as a Dataverse
-create-required setting.
+Mapping V6 is the scope baseline; the new workbook is a second reference.
+`Y` means the workbook marks the field for migration/sync, not that Dynamics
+requires it at create. The User matching change is prepared but untested.
 
-| Mapping V6 row | Field | Flag | Pilot and decision |
-|---:|---|:---:|---|
-| 2813 | Canvasser lookup (`mhnas_canvasser`) | N | Pilot binds an active System User. Metadata says the lookup is create-valid and optional. Agree the user-matching rule and resolve the workbook flag. |
-| 2814 | Canvasser ID (`mhnas_canvasserid`) | Y | Primary record ID, not the user lookup. The workbook note mentions finding a User ID; clarify the intent. Dynamics ID capture remains unverified for this pilot. |
-| 2815 | Customer | Y | Pilot binds one Contact. Agree Contact/Account scope and identity handling. |
-| 2816 | End Date | Y | Marked deprecated in the workbook and omitted from the pilot. Decide whether and where historical end dates belong. |
-| 2818 | Start Date | Y | Omitted; confirm source, meaning and missing-value handling. |
-| 2819 | Type (`mhnas_type`) | Y | Omitted; no reliable RE-to-Dynamics type mapping has been agreed. Dynamics metadata says it is create-valid and optional. |
+| V6 row | Dynamics field | V6 | RE source | Snowflake field / derivation | Full-load status |
+|---:|---|:---:|---|---|---|
+| 2809 | Created By (`createdby`) | N | — | — | Not sent. |
+| 2810 | Created On (`createdon`) | N | — | — | Not sent. |
+| 2811 | Created By Delegate (`createdonbehalfby`) | N | — | — | Not sent. |
+| 2812 | Import Sequence Number (`importsequencenumber`) | N | — | — | Not sent. |
+| 2813 | Canvasser User (`mhnas_canvasser`) | N | Canvasser constituent `EMAIL` | `VW_ODS_T_CONSTITUENT.EMAIL` → preview `RE_CANVASSER_EMAIL`; ADF matches one active Dynamics User | Implemented, untested; otherwise omitted. |
+| 2814 | Canvasser ID (`mhnas_canvasserid`) | Y | Relationship `ID` identifies the source pair, not the target ID | Preview `RE_RELATIONSHIP_ID`; ledger `D365_GUID` and XREF `SOURCE_RECORD_ID` | Dynamics generates the record ID; captured and tested. |
+| 2815 | Customer (`mhnas_customer`) | Y | Relationship `CONSTITUENT_ID` / `RELATION_CONSTITUENT_ID`, selected by Canvasser flags | Preview `RE_CUSTOMER_ID` → golden record and XREF → `PROPOSED_CUSTOMER_D365_ID` | Contact tested; Accounts held. |
+| 2816 | Deprecated End Date (`mhnas_enddate`) | Y | V6 suggests relationship `date_end`; extract has `DATE_TO` | Preview `RE_RELATIONSHIP_DATE_TO` | Omitted; target is deprecated and mapping unresolved. |
+| 2817 | Name (`mhnas_name`) | N | — | — | Not sent; V6 says auto-string. The partial record did not show a Canvasser name. |
+| 2818 | Start Date (`mhnas_startdate`) | Y | Relationship `DATE_FROM` | `VW_ODS_T_RELATIONSHIPS.DATE_FROM` → preview `PROPOSED_START_DATE` | Valid dates sent; missing or invalid omitted. Tested for the partial record. |
+| 2819 | Type (`mhnas_type`) | Y | V6 suggests `Canvasser_type`; actual source unconfirmed | No confirmed source or choice mapping | Omitted. |
+| 2820 | Modified By (`modifiedby`) | N | — | — | Not sent. |
+| 2821 | Modified On (`modifiedon`) | N | — | — | Not sent. |
+| 2822 | Modified By Delegate (`modifiedonbehalfby`) | N | — | — | Not sent. |
+| 2823 | Organization (`organizationid`) | N | — | — | Not sent. |
+| 2824 | Record Created On (`overriddencreatedon`) | N | — | — | Not sent. |
+| 2825 | Status (`statecode`) | N | — | — | Not sent; Dynamics default applies. |
+| 2826 | Status Reason (`statuscode`) | N | — | — | Not sent; Dynamics default applies. |
+| 2827 | Time Zone Rule Version Number (`timezoneruleversionnumber`) | N | — | — | Not sent. |
+| 2828 | UTC Conversion Time Zone Code (`utcconversiontimezonecode`) | N | — | — | Not sent. |
+| 2829 | Version Number (`versionnumber`) | N | — | — | Not sent. |
+| 2830 | Event (`mhnas_event`) | N | Unconfirmed | No confirmed mapping | Not sent. |
 
-The workbook covers additional rows; review all of them, including any
-fields marked N and target defaults, rather than assuming this table is the
-complete object mapping. The source inventory includes relationship
-`DATE_FROM` and `DATE_TO`, but their business meaning for this object must
-be confirmed. A confirmed RE `Canvasser_type` source was not identified.
+The new workbook also lists a separate date-only End Date
+`mhnas_cvenddate`, marked “Mapping needed?”. Its relationship to the
+deprecated V6 field is unconfirmed; neither receives `DATE_TO`. It also
+lists Event and lookup/display helper fields, without establishing their
+source mappings. The V6 note at row 2814 mentions finding a User ID but
+is attached to the Canvasser record's primary ID, not the separate User
+lookup at row 2813.
 
 ## Point-in-time profiling
 
@@ -220,24 +268,13 @@ mapping before implementation.
     identity history are required for reconciliation after RE retirement,
     and when may the RE-to-Dynamics flow be stopped?
 
-## Work required before a full load
+## Remaining work
 
-1. Verify and reconcile the pilot, including the provisional assignment and
-   its omitted fields. Resolve any uncertain create before further dispatch.
-2. Agree and record the business answers; update the authoritative mapping
-   and validate target metadata, navigation properties and DEV automations.
-3. Re-profile source relationships using the approved definition. Measure
-   eligible rows and explicit holds for direction, users, customers,
-   privacy, duplicates, types, dates and missing target dependencies.
-   Reconcile Canvasser and Connection coverage.
-4. Build a separate generalised DEV preview and request path, with stable
-   identity, approved field mappings, per-row hold reasons, target duplicate
-   and XREF conflict checks, and payload validation.
-5. Design bounded non-overlapping DEV batches, monitoring, reconciliation,
-   recovery from uncertain POSTs and safe reruns. Start with small approved
-   batches and reconcile source, ADF, Dynamics, XREF and writeback audit.
-6. After full-load design, develop and test the agreed change-detection
-   and update path for the transition. The local dispatcher has a generic
-   PATCH branch, but this Canvasser pilot generates no PATCH requests and
-   does not establish ongoing synchronisation. Agree cutover and safe
-   retirement of RE-dependent flows separately.
+- Test the changed email-to-User path when requested, including a unique
+  match and no match. The user chose to defer testing.
+- Confirm business scope, relationship direction and overlap with Connection;
+  revisit Type, End Date and Account binding without blocking the completed
+  DEV partial test.
+- Prove `ALL` and full-volume operation when requested. Develop and test
+  incremental updates separately; this create-only route does not update
+  records already in Dynamics.

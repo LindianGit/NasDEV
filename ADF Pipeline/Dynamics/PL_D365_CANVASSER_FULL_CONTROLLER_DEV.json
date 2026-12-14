@@ -1,0 +1,515 @@
+{
+    "name":  "PL_D365_CANVASSER_FULL_CONTROLLER_DEV",
+    "properties":  {
+                       "description":  "DEV Canvasser count-or-ALL controller. Held duplicates do not count as creates; use a single writer.",
+                       "activities":  [
+                                          {
+                                              "name":  "SCR_ValidateCanvasserLoad",
+                                              "type":  "Script",
+                                              "dependsOn":  [
+
+                                                            ],
+                                              "policy":  {
+                                                             "timeout":  "0.00:05:00",
+                                                             "retry":  0,
+                                                             "retryIntervalInSeconds":  30,
+                                                             "secureOutput":  true,
+                                                             "secureInput":  true
+                                                         },
+                                              "userProperties":  [
+
+                                                                 ],
+                                              "linkedServiceName":  {
+                                                                        "referenceName":  "LS_Snowflake",
+                                                                        "type":  "LinkedServiceReference"
+                                                                    },
+                                              "typeProperties":  {
+                                                                     "scripts":  [
+                                                                                     {
+                                                                                         "type":  "NonQuery",
+                                                                                         "text":  {
+                                                                                                      "value":  "EXECUTE IMMEDIATE $$ DECLARE V_COUNT VARCHAR DEFAULT BASE64_DECODE_STRING(\u0027@{base64(pipeline().parameters.RecordCount)}\u0027); INVALID_REQUEST EXCEPTION (-20001, \u0027Canvasser requires the DEV create gate, a valid ID range and RecordCount of ALL or a positive whole number up to 2147483647.\u0027); BEGIN IF (@{if(equals(pipeline().parameters.AllowDevCreate, true), \u00270\u0027, \u00271\u0027)} \u003c\u003e 0 OR @{if(and(greater(pipeline().parameters.FirstRelationshipId, 0), or(equals(pipeline().parameters.LastRelationshipId, 0), greaterOrEquals(pipeline().parameters.LastRelationshipId, pipeline().parameters.FirstRelationshipId))), \u00270\u0027, \u00271\u0027)} \u003c\u003e 0 OR NOT (UPPER(TRIM(V_COUNT)) = \u0027ALL\u0027 OR (REGEXP_LIKE(TRIM(V_COUNT), \u0027[0-9]{1,10}\u0027) AND COALESCE(TRY_TO_NUMBER(TRIM(V_COUNT)), 0) BETWEEN 1 AND 2147483647))) THEN RAISE INVALID_REQUEST; END IF; END; $$;",
+                                                                                                      "type":  "Expression"
+                                                                                                  }
+                                                                                     }
+                                                                                 ],
+                                                                     "scriptBlockExecutionTimeout":  "00:05:00"
+                                                                 }
+                                          },
+                                          {
+                                              "name":  "SET_InitialRemaining",
+                                              "type":  "SetVariable",
+                                              "dependsOn":  [
+                                                                {
+                                                                    "activity":  "SCR_ValidateCanvasserLoad",
+                                                                    "dependencyConditions":  [
+                                                                                                 "Succeeded"
+                                                                                             ]
+                                                                }
+                                                            ],
+                                              "policy":  {
+                                                             "secureOutput":  false,
+                                                             "secureInput":  false
+                                                         },
+                                              "userProperties":  [
+
+                                                                 ],
+                                              "typeProperties":  {
+                                                                     "variableName":  "Remaining",
+                                                                     "value":  {
+                                                                                   "value":  "@if(equals(toUpper(trim(pipeline().parameters.RecordCount)), \u0027ALL\u0027), \u00270\u0027, string(int(trim(pipeline().parameters.RecordCount))))",
+                                                                                   "type":  "Expression"
+                                                                               }
+                                                                 }
+                                          },
+                                          {
+                                              "name":  "UNTIL_CanvasserBatches",
+                                              "type":  "Until",
+                                              "dependsOn":  [
+                                                                {
+                                                                    "activity":  "SET_InitialRemaining",
+                                                                    "dependencyConditions":  [
+                                                                                                 "Succeeded"
+                                                                                             ]
+                                                                }
+                                                            ],
+                                              "userProperties":  [
+
+                                                                 ],
+                                              "typeProperties":  {
+                                                                     "expression":  {
+                                                                                        "value":  "@or(or(variables(\u0027Done\u0027), variables(\u0027BatchFailed\u0027)), and(not(equals(toUpper(trim(pipeline().parameters.RecordCount)), \u0027ALL\u0027)), equals(variables(\u0027Remaining\u0027), \u00270\u0027)))",
+                                                                                        "type":  "Expression"
+                                                                                    },
+                                                                     "activities":  [
+                                                                                        {
+                                                                                            "name":  "LKP_NextCanvasser",
+                                                                                            "type":  "Lookup",
+                                                                                            "dependsOn":  [
+
+                                                                                                          ],
+                                                                                            "policy":  {
+                                                                                                           "timeout":  "0.00:10:00",
+                                                                                                           "retry":  0,
+                                                                                                           "retryIntervalInSeconds":  30,
+                                                                                                           "secureOutput":  true,
+                                                                                                           "secureInput":  true
+                                                                                                       },
+                                                                                            "userProperties":  [
+
+                                                                                                               ],
+                                                                                            "typeProperties":  {
+                                                                                                                   "source":  {
+                                                                                                                                  "type":  "SnowflakeV2Source",
+                                                                                                                                  "query":  {
+                                                                                                                                                "value":  "SELECT RE_RELATIONSHIP_ID FROM INTEGRATION_DB.DYNAMICS.VW_D365_CANVASSER_FULL_REQUESTS_DEV WHERE RE_RELATIONSHIP_ID \u003e= @{pipeline().parameters.FirstRelationshipId} AND (@{if(equals(pipeline().parameters.LastRelationshipId, 0), \u0027TRUE\u0027, \u0027FALSE\u0027)} OR RE_RELATIONSHIP_ID \u003c= @{if(greater(pipeline().parameters.LastRelationshipId, 0), string(pipeline().parameters.LastRelationshipId), \u00271\u0027)}) ORDER BY RE_RELATIONSHIP_ID LIMIT 1",
+                                                                                                                                                "type":  "Expression"
+                                                                                                                                            },
+                                                                                                                                  "exportSettings":  {
+                                                                                                                                                         "type":  "SnowflakeExportCopyCommand"
+                                                                                                                                                     },
+                                                                                                                                  "treatDecimalAsString":  true
+                                                                                                                              },
+                                                                                                                   "dataset":  {
+                                                                                                                                   "referenceName":  "DS_Snowflake_Metadata",
+                                                                                                                                   "type":  "DatasetReference"
+                                                                                                                               },
+                                                                                                                   "firstRowOnly":  false
+                                                                                                               }
+                                                                                        },
+                                                                                        {
+                                                                                            "name":  "IF_CanvasserAvailable",
+                                                                                            "type":  "IfCondition",
+                                                                                            "dependsOn":  [
+                                                                                                              {
+                                                                                                                  "activity":  "LKP_NextCanvasser",
+                                                                                                                  "dependencyConditions":  [
+                                                                                                                                               "Succeeded"
+                                                                                                                                           ]
+                                                                                                              }
+                                                                                                          ],
+                                                                                            "userProperties":  [
+
+                                                                                                               ],
+                                                                                            "typeProperties":  {
+                                                                                                                   "expression":  {
+                                                                                                                                      "value":  "@greater(length(activity(\u0027LKP_NextCanvasser\u0027).output.value), 0)",
+                                                                                                                                      "type":  "Expression"
+                                                                                                                                  },
+                                                                                                                   "ifFalseActivities":  [
+                                                                                                                                             {
+                                                                                                                                                 "name":  "SET_NoMoreEnquiries",
+                                                                                                                                                 "type":  "SetVariable",
+                                                                                                                                                 "dependsOn":  [
+
+                                                                                                                                                               ],
+                                                                                                                                                 "policy":  {
+                                                                                                                                                                "secureOutput":  false,
+                                                                                                                                                                "secureInput":  false
+                                                                                                                                                            },
+                                                                                                                                                 "userProperties":  [
+
+                                                                                                                                                                    ],
+                                                                                                                                                 "typeProperties":  {
+                                                                                                                                                                        "variableName":  "Done",
+                                                                                                                                                                        "value":  true
+                                                                                                                                                                    }
+                                                                                                                                             }
+                                                                                                                                         ],
+                                                                                                                   "ifTrueActivities":  [
+                                                                                                                                            {
+                                                                                                                                                "name":  "EXE_CanvasserBatch",
+                                                                                                                                                "type":  "ExecutePipeline",
+                                                                                                                                                "dependsOn":  [
+
+                                                                                                                                                              ],
+                                                                                                                                                "policy":  {
+                                                                                                                                                               "secureInput":  false
+                                                                                                                                                           },
+                                                                                                                                                "userProperties":  [
+
+                                                                                                                                                                   ],
+                                                                                                                                                "typeProperties":  {
+                                                                                                                                                                       "pipeline":  {
+                                                                                                                                                                                        "referenceName":  "PL_D365_CANVASSER_FULL_DEV",
+                                                                                                                                                                                        "type":  "PipelineReference"
+                                                                                                                                                                                    },
+                                                                                                                                                                       "waitOnCompletion":  true,
+                                                                                                                                                                       "parameters":  {
+                                                                                                                                                                                          "PipelineId":  "D365_CANVASSER_FULL_DEV",
+                                                                                                                                                                                          "SourceInstance":  "SNOWFLAKE_DEV",
+                                                                                                                                                                                          "EntityId":  "CANVASSER",
+                                                                                                                                                                                          "TestRowsPerCombo":  {
+                                                                                                                                                                                                                   "value":  "@if(equals(toUpper(trim(pipeline().parameters.RecordCount)), \u0027ALL\u0027), 10, if(greater(int(variables(\u0027Remaining\u0027)), 10), 10, int(variables(\u0027Remaining\u0027))))",
+                                                                                                                                                                                                                   "type":  "Expression"
+                                                                                                                                                                                                               },
+                                                                                                                                                                                          "FirstRelationshipId":  {
+                                                                                                                                                                                                                      "value":  "@pipeline().parameters.FirstRelationshipId",
+                                                                                                                                                                                                                      "type":  "Expression"
+                                                                                                                                                                                                                  },
+                                                                                                                                                                                          "LastRelationshipId":  {
+                                                                                                                                                                                                                     "value":  "@pipeline().parameters.LastRelationshipId",
+                                                                                                                                                                                                                     "type":  "Expression"
+                                                                                                                                                                                                                 },
+                                                                                                                                                                                          "AllowDevCreate":  {
+                                                                                                                                                                                                                 "value":  "@pipeline().parameters.AllowDevCreate",
+                                                                                                                                                                                                                 "type":  "Expression"
+                                                                                                                                                                                                             }
+                                                                                                                                                                                      }
+                                                                                                                                                                   }
+                                                                                                                                            },
+                                                                                                                                            {
+                                                                                                                                                "name":  "SCR_ValidateCanvasserBatchResult",
+                                                                                                                                                "type":  "Script",
+                                                                                                                                                "dependsOn":  [
+                                                                                                                                                                  {
+                                                                                                                                                                      "activity":  "EXE_CanvasserBatch",
+                                                                                                                                                                      "dependencyConditions":  [
+                                                                                                                                                                                                   "Succeeded"
+                                                                                                                                                                                               ]
+                                                                                                                                                                  }
+                                                                                                                                                              ],
+                                                                                                                                                "policy":  {
+                                                                                                                                                               "timeout":  "0.00:05:00",
+                                                                                                                                                               "retry":  0,
+                                                                                                                                                               "retryIntervalInSeconds":  30,
+                                                                                                                                                               "secureOutput":  true,
+                                                                                                                                                               "secureInput":  true
+                                                                                                                                                           },
+                                                                                                                                                "userProperties":  [
+
+                                                                                                                                                                   ],
+                                                                                                                                                "linkedServiceName":  {
+                                                                                                                                                                          "referenceName":  "LS_Snowflake",
+                                                                                                                                                                          "type":  "LinkedServiceReference"
+                                                                                                                                                                      },
+                                                                                                                                                "typeProperties":  {
+                                                                                                                                                                       "scripts":  [
+                                                                                                                                                                                       {
+                                                                                                                                                                                           "type":  "NonQuery",
+                                                                                                                                                                                           "text":  {
+                                                                                                                                                                                                        "value":  "EXECUTE IMMEDIATE $$ DECLARE INVALID_BATCH EXCEPTION (-20001, \u0027Canvasser batch returned an invalid dispatch count; reconcile before retrying.\u0027); BEGIN IF (@{int(activity(\u0027EXE_CanvasserBatch\u0027).output.pipelineReturnValue.rowsDispatched)} \u003c 0 OR @{int(activity(\u0027EXE_CanvasserBatch\u0027).output.pipelineReturnValue.rowsDispatched)} \u003e @{if(equals(toUpper(trim(pipeline().parameters.RecordCount)), \u0027ALL\u0027), 10, if(greater(int(variables(\u0027Remaining\u0027)), 10), 10, int(variables(\u0027Remaining\u0027))))}) THEN RAISE INVALID_BATCH; END IF; END; $$;",
+                                                                                                                                                                                                        "type":  "Expression"
+                                                                                                                                                                                                    }
+                                                                                                                                                                                       }
+                                                                                                                                                                                   ],
+                                                                                                                                                                       "scriptBlockExecutionTimeout":  "00:05:00"
+                                                                                                                                                                   }
+                                                                                                                                            },
+                                                                                                                                            {
+                                                                                                                                                "name":  "SET_NextRemaining",
+                                                                                                                                                "type":  "SetVariable",
+                                                                                                                                                "dependsOn":  [
+                                                                                                                                                                  {
+                                                                                                                                                                      "activity":  "SCR_ValidateCanvasserBatchResult",
+                                                                                                                                                                      "dependencyConditions":  [
+                                                                                                                                                                                                   "Succeeded"
+                                                                                                                                                                                               ]
+                                                                                                                                                                  }
+                                                                                                                                                              ],
+                                                                                                                                                "policy":  {
+                                                                                                                                                               "secureOutput":  false,
+                                                                                                                                                               "secureInput":  false
+                                                                                                                                                           },
+                                                                                                                                                "userProperties":  [
+
+                                                                                                                                                                   ],
+                                                                                                                                                "typeProperties":  {
+                                                                                                                                                                       "variableName":  "NextRemaining",
+                                                                                                                                                                       "value":  {
+                                                                                                                                                                                     "value":  "@if(equals(toUpper(trim(pipeline().parameters.RecordCount)), \u0027ALL\u0027), \u00270\u0027, string(sub(int(variables(\u0027Remaining\u0027)), int(activity(\u0027EXE_CanvasserBatch\u0027).output.pipelineReturnValue.rowsDispatched))))",
+                                                                                                                                                                                     "type":  "Expression"
+                                                                                                                                                                                 }
+                                                                                                                                                                   }
+                                                                                                                                            },
+                                                                                                                                            {
+                                                                                                                                                "name":  "SET_Remaining",
+                                                                                                                                                "type":  "SetVariable",
+                                                                                                                                                "dependsOn":  [
+                                                                                                                                                                  {
+                                                                                                                                                                      "activity":  "SET_NextRemaining",
+                                                                                                                                                                      "dependencyConditions":  [
+                                                                                                                                                                                                   "Succeeded"
+                                                                                                                                                                                               ]
+                                                                                                                                                                  }
+                                                                                                                                                              ],
+                                                                                                                                                "policy":  {
+                                                                                                                                                               "secureOutput":  false,
+                                                                                                                                                               "secureInput":  false
+                                                                                                                                                           },
+                                                                                                                                                "userProperties":  [
+
+                                                                                                                                                                   ],
+                                                                                                                                                "typeProperties":  {
+                                                                                                                                                                       "variableName":  "Remaining",
+                                                                                                                                                                       "value":  {
+                                                                                                                                                                                     "value":  "@variables(\u0027NextRemaining\u0027)",
+                                                                                                                                                                                     "type":  "Expression"
+                                                                                                                                                                                 }
+                                                                                                                                                                   }
+                                                                                                                                            },
+                                                                                                                                            {
+                                                                                                                                                "name":  "SET_NextTotal",
+                                                                                                                                                "type":  "SetVariable",
+                                                                                                                                                "dependsOn":  [
+                                                                                                                                                                  {
+                                                                                                                                                                      "activity":  "SET_Remaining",
+                                                                                                                                                                      "dependencyConditions":  [
+                                                                                                                                                                                                   "Succeeded"
+                                                                                                                                                                                               ]
+                                                                                                                                                                  }
+                                                                                                                                                              ],
+                                                                                                                                                "policy":  {
+                                                                                                                                                               "secureOutput":  false,
+                                                                                                                                                               "secureInput":  false
+                                                                                                                                                           },
+                                                                                                                                                "userProperties":  [
+
+                                                                                                                                                                   ],
+                                                                                                                                                "typeProperties":  {
+                                                                                                                                                                       "variableName":  "NextTotal",
+                                                                                                                                                                       "value":  {
+                                                                                                                                                                                     "value":  "@string(add(int(variables(\u0027Total\u0027)), int(activity(\u0027EXE_CanvasserBatch\u0027).output.pipelineReturnValue.rowsDispatched)))",
+                                                                                                                                                                                     "type":  "Expression"
+                                                                                                                                                                                 }
+                                                                                                                                                                   }
+                                                                                                                                            },
+                                                                                                                                            {
+                                                                                                                                                "name":  "SET_Total",
+                                                                                                                                                "type":  "SetVariable",
+                                                                                                                                                "dependsOn":  [
+                                                                                                                                                                  {
+                                                                                                                                                                      "activity":  "SET_NextTotal",
+                                                                                                                                                                      "dependencyConditions":  [
+                                                                                                                                                                                                   "Succeeded"
+                                                                                                                                                                                               ]
+                                                                                                                                                                  }
+                                                                                                                                                              ],
+                                                                                                                                                "policy":  {
+                                                                                                                                                               "secureOutput":  false,
+                                                                                                                                                               "secureInput":  false
+                                                                                                                                                           },
+                                                                                                                                                "userProperties":  [
+
+                                                                                                                                                                   ],
+                                                                                                                                                "typeProperties":  {
+                                                                                                                                                                       "variableName":  "Total",
+                                                                                                                                                                       "value":  {
+                                                                                                                                                                                     "value":  "@variables(\u0027NextTotal\u0027)",
+                                                                                                                                                                                     "type":  "Expression"
+                                                                                                                                                                                 }
+                                                                                                                                                                   }
+                                                                                                                                            }
+                                                                                                                                        ]
+                                                                                                               }
+                                                                                        },
+                                                                                        {
+                                                                                            "name":  "SET_LookupFailed",
+                                                                                            "type":  "SetVariable",
+                                                                                            "dependsOn":  [
+                                                                                                              {
+                                                                                                                  "activity":  "LKP_NextCanvasser",
+                                                                                                                  "dependencyConditions":  [
+                                                                                                                                               "Failed"
+                                                                                                                                           ]
+                                                                                                              }
+                                                                                                          ],
+                                                                                            "policy":  {
+                                                                                                           "secureOutput":  false,
+                                                                                                           "secureInput":  false
+                                                                                                       },
+                                                                                            "userProperties":  [
+
+                                                                                                               ],
+                                                                                            "typeProperties":  {
+                                                                                                                   "variableName":  "BatchFailed",
+                                                                                                                   "value":  true
+                                                                                                               }
+                                                                                        },
+                                                                                        {
+                                                                                            "name":  "SET_CanvasserBatchFailed",
+                                                                                            "type":  "SetVariable",
+                                                                                            "dependsOn":  [
+                                                                                                              {
+                                                                                                                  "activity":  "IF_CanvasserAvailable",
+                                                                                                                  "dependencyConditions":  [
+                                                                                                                                               "Failed"
+                                                                                                                                           ]
+                                                                                                              }
+                                                                                                          ],
+                                                                                            "policy":  {
+                                                                                                           "secureOutput":  false,
+                                                                                                           "secureInput":  false
+                                                                                                       },
+                                                                                            "userProperties":  [
+
+                                                                                                               ],
+                                                                                            "typeProperties":  {
+                                                                                                                   "variableName":  "BatchFailed",
+                                                                                                                   "value":  true
+                                                                                                               }
+                                                                                        }
+                                                                                    ],
+                                                                     "timeout":  "7.00:00:00"
+                                                                 }
+                                          },
+                                          {
+                                              "name":  "IF_CanvasserLoadFailed",
+                                              "type":  "IfCondition",
+                                              "dependsOn":  [
+                                                                {
+                                                                    "activity":  "UNTIL_CanvasserBatches",
+                                                                    "dependencyConditions":  [
+                                                                                                 "Succeeded"
+                                                                                             ]
+                                                                }
+                                                            ],
+                                              "userProperties":  [
+
+                                                                 ],
+                                              "typeProperties":  {
+                                                                     "expression":  {
+                                                                                        "value":  "@variables(\u0027BatchFailed\u0027)",
+                                                                                        "type":  "Expression"
+                                                                                    },
+                                                                     "ifFalseActivities":  [
+                                                                                               {
+                                                                                                   "name":  "SET_CanvasserLoadReturn",
+                                                                                                   "type":  "SetVariable",
+                                                                                                   "dependsOn":  [
+
+                                                                                                                 ],
+                                                                                                   "policy":  {
+                                                                                                                  "secureOutput":  false,
+                                                                                                                  "secureInput":  false
+                                                                                                              },
+                                                                                                   "userProperties":  [
+
+                                                                                                                      ],
+                                                                                                   "typeProperties":  {
+                                                                                                                          "variableName":  "pipelineReturnValue",
+                                                                                                                          "value":  [
+                                                                                                                                        {
+                                                                                                                                            "key":  "rowsDispatched",
+                                                                                                                                            "value":  {
+                                                                                                                                                          "type":  "Expression",
+                                                                                                                                                          "content":  "@int(variables(\u0027Total\u0027))"
+                                                                                                                                                      }
+                                                                                                                                        }
+                                                                                                                                    ],
+                                                                                                                          "setSystemVariable":  true
+                                                                                                                      }
+                                                                                               }
+                                                                                           ],
+                                                                     "ifTrueActivities":  [
+                                                                                              {
+                                                                                                  "name":  "FAIL_CanvasserLoad",
+                                                                                                  "type":  "Fail",
+                                                                                                  "dependsOn":  [
+
+                                                                                                                ],
+                                                                                                  "userProperties":  [
+
+                                                                                                                     ],
+                                                                                                  "typeProperties":  {
+                                                                                                                         "message":  "Canvasser lookup or batch failed. Stop and reconcile the entire last batch before any retry; do not clear tracking.",
+                                                                                                                         "errorCode":  "CANVASSER_BATCH_FAILED"
+                                                                                                                     }
+                                                                                              }
+                                                                                          ]
+                                                                 }
+                                          }
+                                      ],
+                       "concurrency":  1,
+                       "parameters":  {
+                                          "RecordCount":  {
+                                                              "type":  "string",
+                                                              "defaultValue":  "1"
+                                                          },
+                                          "FirstRelationshipId":  {
+                                                                      "type":  "int",
+                                                                      "defaultValue":  1
+                                                                  },
+                                          "LastRelationshipId":  {
+                                                                     "type":  "int",
+                                                                     "defaultValue":  0
+                                                                 },
+                                          "AllowDevCreate":  {
+                                                                 "type":  "bool",
+                                                                 "defaultValue":  false
+                                                             }
+                                      },
+                       "variables":  {
+                                         "Remaining":  {
+                                                           "type":  "String",
+                                                           "defaultValue":  "0"
+                                                       },
+                                         "NextRemaining":  {
+                                                               "type":  "String",
+                                                               "defaultValue":  "0"
+                                                           },
+                                         "Total":  {
+                                                       "type":  "String",
+                                                       "defaultValue":  "0"
+                                                   },
+                                         "NextTotal":  {
+                                                           "type":  "String",
+                                                           "defaultValue":  "0"
+                                                       },
+                                         "Done":  {
+                                                      "type":  "Boolean",
+                                                      "defaultValue":  false
+                                                  },
+                                         "BatchFailed":  {
+                                                             "type":  "Boolean",
+                                                             "defaultValue":  false
+                                                         }
+                                     },
+                       "folder":  {
+                                      "name":  "Dynamics"
+                                  },
+                       "annotations":  [
+
+                                       ]
+                   }
+}
