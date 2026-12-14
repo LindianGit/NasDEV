@@ -1,0 +1,246 @@
+{
+    "name": "PL_D365_HISTORICACTIVITY_FULL_DEV",
+    "properties": {
+        "description": "Standalone sequential DEV HistoricActivity creates; create gate defaults off.",
+        "activities": [
+            {
+                "name": "LKP_HistoricActivityRequests",
+                "type": "Lookup",
+                "dependsOn": [],
+                "policy": { "timeout": "0.00:10:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                "typeProperties": {
+                    "source": {
+                        "type": "SnowflakeV2Source",
+                        "query": {
+                            "value": "SELECT RE_ACTION_ID, CUSTOMER_TYPE, CUSTOMER_D365_ID, REQUEST_URL, REQUEST_BODY, PAYLOAD_MD5, GOLDEN_RECORD_ID, COUNT(*) OVER () AS READY_REQUEST_COUNT FROM INTEGRATION_DB.DYNAMICS.VW_D365_HISTORICACTIVITY_FULL_REQUESTS_DEV WHERE RE_ACTION_ID BETWEEN @{if(greater(pipeline().parameters.FirstActionId, 0), string(pipeline().parameters.FirstActionId), '1')} AND @{if(greaterOrEquals(pipeline().parameters.LastActionId, pipeline().parameters.FirstActionId), string(pipeline().parameters.LastActionId), '1')} QUALIFY ROW_NUMBER() OVER (ORDER BY RE_ACTION_ID) <= @{if(and(greater(pipeline().parameters.TestRowsPerCombo, 0), lessOrEquals(pipeline().parameters.TestRowsPerCombo, 10)), string(pipeline().parameters.TestRowsPerCombo), '1')}",
+                            "type": "Expression"
+                        },
+                        "exportSettings": { "type": "SnowflakeExportCopyCommand" },
+                        "treatDecimalAsString": true
+                    },
+                    "dataset": { "referenceName": "DS_Snowflake_Metadata", "type": "DatasetReference" },
+                    "firstRowOnly": false
+                }
+            },
+            {
+                "name": "SCR_ValidateHistoricActivityRequests",
+                "type": "Script",
+                "dependsOn": [
+                    { "activity": "LKP_HistoricActivityRequests", "dependencyConditions": ["Succeeded"] }
+                ],
+                "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                "typeProperties": {
+                    "scripts": [
+                        {
+                            "type": "NonQuery",
+                            "text": {
+                                "value": "EXECUTE IMMEDIATE $$ DECLARE INVALID_REQUEST EXCEPTION (-20001, 'Historic Activity requires an approved DEV gate, valid ID range, DEV/HISTORICACTIVITY, 1 to 10 requests and a nonempty complete lookup.'); BEGIN IF (@{if(equals(pipeline().parameters.AllowDevCreate, true), '1', '0')} <> 1 OR @{if(and(equals(pipeline().parameters.PipelineId, 'D365_HISTORICACTIVITY_FULL_DEV'), and(equals(pipeline().parameters.SourceInstance, 'SNOWFLAKE_DEV'), and(equals(pipeline().parameters.EntityId, 'HISTORICACTIVITY'), and(not(empty(pipeline().RunId)), and(greater(pipeline().parameters.TestRowsPerCombo, 0), lessOrEquals(pipeline().parameters.TestRowsPerCombo, 10)))))), '1', '0')} <> 1 OR @{if(and(greater(pipeline().parameters.FirstActionId, 0), greaterOrEquals(pipeline().parameters.LastActionId, pipeline().parameters.FirstActionId)), '0', '1')} <> 0 OR @{length(activity('LKP_HistoricActivityRequests').output.value)} = 0 OR @{length(activity('LKP_HistoricActivityRequests').output.value)} <> LEAST(@{if(empty(activity('LKP_HistoricActivityRequests').output.value), '0', string(first(activity('LKP_HistoricActivityRequests').output.value).READY_REQUEST_COUNT))}, @{pipeline().parameters.TestRowsPerCombo})) THEN RAISE INVALID_REQUEST; END IF; END; $$;",
+                                "type": "Expression"
+                            }
+                        }
+                    ],
+                    "scriptBlockExecutionTimeout": "00:05:00"
+                }
+            },
+            {
+                "name": "FE_HistoricActivityRequests",
+                "description": "Sequential creates; reconcile the entire batch after any failure.",
+                "type": "ForEach",
+                "dependsOn": [
+                    { "activity": "SCR_ValidateHistoricActivityRequests", "dependencyConditions": ["Succeeded"] }
+                ],
+                "typeProperties": {
+                    "items": { "value": "@activity('LKP_HistoricActivityRequests').output.value", "type": "Expression" },
+                    "isSequential": true,
+                    "activities": [
+                        {
+                            "name": "WEB_HistoricActivityCustomer",
+                            "type": "WebActivity",
+                            "dependsOn": [],
+                            "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "typeProperties": {
+                                "method": "GET",
+                                "headers": { "Accept": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0" },
+                                "url": { "value": "@concat('https://nasdatamig.crm11.dynamics.com/api/data/v9.2/', if(equals(item().CUSTOMER_TYPE, 'contact'), 'contacts', 'accounts'), '(', item().CUSTOMER_D365_ID, ')?$select=', if(equals(item().CUSTOMER_TYPE, 'contact'), 'contactid', 'accountid'), ',statecode')", "type": "Expression" },
+                                "authentication": { "resource": "https://nasdatamig.crm11.dynamics.com", "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" } }
+                            }
+                        },
+                        {
+                            "name": "WEB_HistoricActivityPreflight",
+                            "type": "WebActivity",
+                            "dependsOn": [],
+                            "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "typeProperties": {
+                                "method": "GET",
+                                "headers": { "Accept": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0" },
+                                "url": { "value": "@concat(item().REQUEST_URL, '?$select=mha_historicactivityid&$top=2&$filter=', uriComponent(concat('mha_sourceid eq ''', string(item().RE_ACTION_ID), '''')))", "type": "Expression" },
+                                "authentication": { "resource": "https://nasdatamig.crm11.dynamics.com", "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" } }
+                            }
+                        },
+                        {
+                            "name": "SCR_StartHistoricActivity",
+                            "type": "Script",
+                            "dependsOn": [
+                                { "activity": "WEB_HistoricActivityPreflight", "dependencyConditions": ["Succeeded"] },
+                                { "activity": "WEB_HistoricActivityCustomer", "dependencyConditions": ["Succeeded"] }
+                            ],
+                            "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                            "typeProperties": {
+                                "scripts": [
+                                    {
+                                        "type": "NonQuery",
+                                        "text": {
+                                            "value": "EXECUTE IMMEDIATE $$ DECLARE LIVE_CONFLICT EXCEPTION (-20001, 'Historic Activity exists, duplicate check is incomplete, or the customer is not active and matched. No create permitted.'); BEGIN IF (@{if(and(and(equals(length(activity('WEB_HistoricActivityPreflight').output.value), 0), not(contains(activity('WEB_HistoricActivityPreflight').output, concat(uriComponentToString('%40'), 'odata.nextLink')))), and(equals(toLower(string(activity('WEB_HistoricActivityCustomer').output[concat(item().CUSTOMER_TYPE, 'id')])), toLower(string(item().CUSTOMER_D365_ID))), equals(string(activity('WEB_HistoricActivityCustomer').output.statecode), '0'))), '0', '1')} <> 0) THEN RAISE LIVE_CONFLICT; END IF; END; $$;",
+                                            "type": "Expression"
+                                        }
+                                    },
+                                    {
+                                        "type": "NonQuery",
+                                        "text": { "value": "CALL MDM_DB.GOLD.SP_START_HISTORICACTIVITY_FULL_DEV(@{item().RE_ACTION_ID}, '@{item().PAYLOAD_MD5}', '@{replace(pipeline().RunId, '''', '''''')}');", "type": "Expression" }
+                                    }
+                                ],
+                                "scriptBlockExecutionTimeout": "00:05:00"
+                            }
+                        },
+                        {
+                            "name": "WEB_PostHistoricActivity",
+                            "type": "WebActivity",
+                            "dependsOn": [
+                                { "activity": "SCR_StartHistoricActivity", "dependencyConditions": ["Succeeded"] }
+                            ],
+                            "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "typeProperties": {
+                                "method": "POST",
+                                "headers": { "Accept": "application/json", "Content-Type": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0", "Prefer": "return=representation" },
+                                "url": { "value": "@concat(item().REQUEST_URL, '?$select=mha_historicactivityid')", "type": "Expression" },
+                                "body": { "value": "@item().REQUEST_BODY", "type": "Expression" },
+                                "authentication": { "resource": "https://nasdatamig.crm11.dynamics.com", "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" } }
+                            }
+                        },
+                        {
+                            "name": "SCR_CaptureHistoricActivity",
+                            "type": "Script",
+                            "dependsOn": [
+                                { "activity": "WEB_PostHistoricActivity", "dependencyConditions": ["Succeeded"] }
+                            ],
+                            "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                            "typeProperties": {
+                                "scripts": [
+                                    {
+                                        "type": "NonQuery",
+                                        "text": { "value": "CALL MDM_DB.GOLD.SP_CAPTURE_HISTORICACTIVITY_FULL_DEV(@{item().RE_ACTION_ID}, '@{replace(string(activity('WEB_PostHistoricActivity').output.mha_historicactivityid), '''', '''''')}', '@{replace(pipeline().RunId, '''', '''''')}');", "type": "Expression" }
+                                    }
+                                ],
+                                "scriptBlockExecutionTimeout": "00:05:00"
+                            }
+                        },
+                        {
+                            "name": "SCR_LogHistoricActivitySuccess",
+                            "type": "Script",
+                            "dependsOn": [
+                                { "activity": "SCR_CaptureHistoricActivity", "dependencyConditions": ["Succeeded"] }
+                            ],
+                            "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                            "typeProperties": {
+                                "scripts": [
+                                    {
+                                        "type": "NonQuery",
+                                        "text": { "value": "CALL AUDIT_DB.MONITORING.SP_D365_LOG_RESPONSE('@{item().GOLDEN_RECORD_ID}', 'HISTORICACTIVITY', '@{item().PAYLOAD_MD5}', 201, NULL, NULL, '@{replace(pipeline().RunId, '''', '''''')}');", "type": "Expression" }
+                                    }
+                                ],
+                                "scriptBlockExecutionTimeout": "00:05:00"
+                            }
+                        },
+                        {
+                            "name": "SCR_LogHistoricActivityPostFailure",
+                            "type": "Script",
+                            "dependsOn": [
+                                { "activity": "WEB_PostHistoricActivity", "dependencyConditions": ["Failed"] }
+                            ],
+                            "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                            "typeProperties": {
+                                "scripts": [
+                                    {
+                                        "type": "NonQuery",
+                                        "text": { "value": "CALL AUDIT_DB.MONITORING.SP_D365_LOG_RESPONSE('@{item().GOLDEN_RECORD_ID}', 'HISTORICACTIVITY', '@{item().PAYLOAD_MD5}', NULL, 'HISTORICACTIVITY_CREATE_UNCERTAIN', 'HistoricActivity HTTP activity failed; inspect its error and reconcile Dynamics and tracking before retrying.', '@{replace(pipeline().RunId, '''', '''''')}');", "type": "Expression" }
+                                    }
+                                ],
+                                "scriptBlockExecutionTimeout": "00:05:00"
+                            }
+                        },
+                        {
+                            "name": "FAIL_HistoricActivityPost",
+                            "type": "Fail",
+                            "dependsOn": [
+                                { "activity": "SCR_LogHistoricActivityPostFailure", "dependencyConditions": ["Completed"] }
+                            ],
+                            "typeProperties": {
+                                "message": "HistoricActivity create failed or is uncertain. Reconcile before retrying; do not clear tracking.",
+                                "errorCode": "HISTORICACTIVITY_CREATE_UNCERTAIN"
+                            }
+                        },
+                        {
+                            "name": "SCR_LogHistoricActivityCaptureFailure",
+                            "type": "Script",
+                            "dependsOn": [
+                                { "activity": "SCR_CaptureHistoricActivity", "dependencyConditions": ["Failed"] }
+                            ],
+                            "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                            "typeProperties": {
+                                "scripts": [
+                                    {
+                                        "type": "NonQuery",
+                                        "text": { "value": "CALL AUDIT_DB.MONITORING.SP_D365_LOG_RESPONSE('@{item().GOLDEN_RECORD_ID}', 'HISTORICACTIVITY', '@{item().PAYLOAD_MD5}', 201, 'XREF_CAPTURE_FAILED', 'HistoricActivity create succeeded but capture failed. Reconcile before retrying.', '@{replace(pipeline().RunId, '''', '''''')}');", "type": "Expression" }
+                                    }
+                                ],
+                                "scriptBlockExecutionTimeout": "00:05:00"
+                            }
+                        },
+                        {
+                            "name": "FAIL_HistoricActivityCapture",
+                            "type": "Fail",
+                            "dependsOn": [
+                                { "activity": "SCR_LogHistoricActivityCaptureFailure", "dependencyConditions": ["Completed"] }
+                            ],
+                            "typeProperties": {
+                                "message": "HistoricActivity create succeeded but ID capture failed. Reconcile Dynamics, tracking and XREF; do not repeat the create.",
+                                "errorCode": "XREF_CAPTURE_FAILED"
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "name": "SET_HistoricActivityReturn",
+                "type": "SetVariable",
+                "dependsOn": [
+                    { "activity": "FE_HistoricActivityRequests", "dependencyConditions": ["Succeeded"] }
+                ],
+                "typeProperties": {
+                    "variableName": "pipelineReturnValue",
+                    "value": [
+                        { "key": "rowsDispatched", "value": { "type": "Expression", "content": "@length(activity('LKP_HistoricActivityRequests').output.value)" } }
+                    ],
+                    "setSystemVariable": true
+                }
+            }
+        ],
+        "concurrency": 1,
+        "parameters": {
+            "PipelineId": { "type": "string" },
+            "SourceInstance": { "type": "string" },
+            "EntityId": { "type": "string" },
+            "TestRowsPerCombo": { "type": "int" },
+            "FirstActionId": { "type": "int", "defaultValue": 1 },
+            "LastActionId": { "type": "int", "defaultValue": 1000 },
+            "AllowDevCreate": { "type": "bool", "defaultValue": false }
+        },
+        "folder": { "name": "Dynamics" }
+    }
+}

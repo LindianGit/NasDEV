@@ -1,11 +1,104 @@
-# Historic Activity DEV pilot handover
+# Historic Activity DEV handover
+
+## Bounded initial-load tests: 14 December 2026
+
+The user approved reuse of the pilot's synthetic subject, Action ID as
+Source ID and midnight UTC date for the DEV load. The user also chose to
+include Actions with notes while omitting note content for now, and approved
+read-only use of the existing Action and Action Notes source views. Both
+views reference `RAW_PROD`; the route itself reads Actions, not note text.
+The existing central `HISTORIC_ACTIVITY_SCOPE` gate was not changed.
+
+The preview for RE Action IDs 1 to 1000 returned 830 rows: 15 potential
+candidates, 814 held for customer or identity issues, and the existing
+pilot. Before the new tests, 12 candidates were Account-linked; Contact
+support was subsequently added. These are sample counts, not full-load
+population counts.
+
+| RE Action ID | Customer | Pipeline run ID | Dynamics ID | Result |
+|---:|---|---|---|---|
+| `26` | Account | `d7485aec-75d6-4389-ad6b-aade6ec42985` | `cc2875b2-a8f7-f111-a2d0-7c1e5202a949` | Tracking and XREF `CREATED`/matching; user verified subject, source ID, Account and displayed date `1999-09-01` |
+| `532` | Contact | `7e3dd31b-9c15-40d7-b161-e9098e93a70b` | `a0239dce-acf7-f111-a2d0-70a8a575b39d` | Tracking and XREF `CREATED`/matching; user verified subject, source ID, Contact and displayed date `1999-07-07` |
+
+Both customer bindings have been tested with one record. Separate HTTP or
+writeback-audit results for these two runs were not supplied. The user
+validated the pipeline in ADF DEV; publication was not confirmed. Do not
+recreate either test record or the earlier pilot `24`.
+
+The standalone pipeline defaults its create gate to off and supports
+sequential batches of 1 to 10 within a selected Action ID range. Its default
+range is 1 to 1000. Use one writer; the live duplicate check searches Source
+ID and cannot detect existing activities without that ID. A bounded ID range
+does not guarantee that Snowflake avoids scanning more source data. After a
+failed or uncertain POST, reconcile the entire batch before another run,
+because later sequential iterations can still execute. Never replace or clear
+the create-once tracking table.
+
+This proves bounded DEV processing, not a full-volume load or incremental
+sync. The 74 million-row source requires performance work before scaling.
+The midnight UTC date was approved for DEV and the two displayed dates above
+were confirmed; different time zones can display different dates.
+
+### Full workbook mapping
+
+The table includes all Historic Activity fields in workbook Mapping V6,
+rows 392–419. `Y` means marked for migration, `N` means not marked for
+migration, and `—` means blank; these flags do not establish API requirements.
+`A` is `RAW.RAISERS_EDGE.VW_ODS_T_ACTIONS`; `N` is
+`RAW.RAISERS_EDGE.VW_ODS_T_ACTIONNOTES`.
+
+| Row | Workbook source / notes | Snowflake / DEV treatment | Dynamics field | Flag |
+|---:|---|---|---|:---:|
+| 392 | Review whether creator can be retained | Not identified; not sent | `createdby` | — |
+| 393 | — | Not sent | `createdon` | N |
+| 394 | — | Not identified; not sent | `createdonbehalfby` | — |
+| 395 | Check whether needed | Not sent | `importsequencenumber` | N |
+| 396 | FS: Action Date | `A.DATE` → midnight UTC; sent, displayed dates verified for two tests | `mha_activitydate` | Y |
+| 397 | — | Communication type/channel candidates; choice mapping unconfirmed, not sent | `mha_activitytype` | Y |
+| 398 | Campaign mapping requires discussion | `A.CAMPAIGNCODE` is a candidate; not sent | `mha_campaignid` | — |
+| 399 | FS: constituent ID; Contact or Account | `A.CONSTITUENTID` → XREF; both bindings tested | `mha_customerid` | Y |
+| 400 | Description approach requires discussion | `N.ACTUALNOTES` / `N.DESCRIPTION` are candidates, but no approved mapping, multi-note or privacy rule; **not sent** | `mha_description` | — |
+| 401 | — | Dynamics-generated ID captured in tracking and XREF | `mha_historicactivityid` | N |
+| 402 | — | Mapping not confirmed; not sent | `mha_identifier` | N |
+| 403 | — | Fixed `Raisers Edge`; sent | `mha_source` | Y |
+| 404 | RE: Action Import ID | Import ID not in Action extract; `A.ID` sent provisionally | `mha_sourceid` | Y |
+| 405 | RE: Action Subject | Original subject not in Action extract; synthetic `RE Action <ID>` sent | `mha_subject` | Y |
+| 406 | RE: Action Notepad Title | `N.TITLE` is a candidate; multi-note rule and target field availability unconfirmed, not sent | `mhnas_title` | Y |
+| 407 | — | Not identified; not sent | `modifiedby` | N |
+| 408 | — | Not sent | `modifiedon` | N |
+| 409 | — | Not identified; not sent | `modifiedonbehalfby` | N |
+| 410 | RE: Action Created On | Not in Action extract; not sent | `overriddencreatedon` | Y |
+| 411 | — | Target default needs verification; not sent | `ownerid` | N |
+| 412 | Requirement awaiting confirmation | Mapping not confirmed; not sent | `owningbusinessunit` | — |
+| 413 | — | Mapping not confirmed; not sent | `owningteam` | — |
+| 414 | Text-field approach requires discussion | Mapping not confirmed; not sent | `owninguser` | — |
+| 415 | — | Not sent; target default not verified | `statecode` | N |
+| 416 | RE: Action Status; status codes needed | `A.STATUSCODE` / `A.STATUSDESCRIPTION` are candidates; mapping unconfirmed, not sent | `statuscode` | Y |
+| 417 | — | Not sent | `timezoneruleversionnumber` | N |
+| 418 | — | Not sent | `utcconversiontimezonecode` | N |
+| 419 | — | Not sent | `versionnumber` | N |
+
+The user chose omission for this DEV route, not a conclusion that notes are
+unavailable or unnecessary. Action notes may contain sensitive text; do not
+include them in shared diagnostics.
+
+Local initial-load definitions:
+
+- [Preview](./INTEGRATION_DB/DYNAMICS/Views/VW_D365_HISTORICACTIVITY_FULL_PREVIEW_DEV.sql)
+- [Requests](./INTEGRATION_DB/DYNAMICS/Views/VW_D365_HISTORICACTIVITY_FULL_REQUESTS_DEV.sql)
+- [Tracking table](./MDM_DB/GOLD/Tables/HISTORICACTIVITY_FULL_TRACKING_DEV.sql)
+- [Tracking procedures](./MDM_DB/GOLD/Procedures/SP_HISTORICACTIVITY_FULL_TRACKING_DEV.sql)
+- [Standalone ADF pipeline](<./ADF Pipeline/Dynamics/PL_D365_HISTORICACTIVITY_FULL_DEV.json>)
+- [Source-to-target workbook](<./NAS DM Source to Target Mappings Current WIP 1.xlsx>)
+
+## Historical technical pilot
 
 ## Status and scope
 
 One Raiser’s Edge (RE) Action was prepared as a notes-free technical pilot
-for Dynamics DEV. The user reported ADF success, but has not supplied the
-post-run XREF or Dynamics readback. **Creation and ID capture are not yet
-verified.** Do not rerun the POST to verify it.
+for Dynamics DEV. A later check returned HTTP 201 and Dynamics XREF ID
+`d8d2f130-03ea-f111-84e9-70a8a575b39d`; the user confirmed the subject,
+source ID, Account and displayed date matched. Do not rerun the pilot.
 
 The objective is a full DEV load where feasible; otherwise, the strongest
 practical pilot. This pilot is not a full load or an ongoing update process.
@@ -41,16 +134,16 @@ All work remains DEV-only.
    actions. Live metadata confirmed the Account navigation property and
    entity set. Activity Date is displayed as DateOnly but has UserLocal
    behaviour; the user approved midnight UTC for this pilot, with later API
-   and UI date verification. This is not a full-load timezone rule.
+   and UI date verification. This was subsequently approved for the bounded
+   DEV route, not as a general time-zone rule.
 5. The fixed preview found Action `24`, date `1999-09-01`, and Account
    `199c60cd-02e1-f111-84ea-70a8a575b5fc`. A live Dynamics search found
    no matching source ID or synthetic subject, and the Account was active.
    The search was a point-in-time check, not a complete duplicate strategy.
 6. With the user's permission, added a fixed one-record request and local
    shared-dispatcher routing. The compiled request view returned one POST
-   with the five approved fields. The user reported ADF success; the exact
-   deployed ADF definition, activity results, XREF and target record have
-   not been independently confirmed.
+   with the five approved fields. The user reported ADF success; later XREF,
+   HTTP 201 and Dynamics checks are recorded above.
 
 ## Pilot payload and limitations
 
@@ -94,8 +187,8 @@ The dispatcher JSON parsed and its changed expressions passed static quote
 and delimiter checks. Removing the three Historic Activity wrappers restored
 the previous expressions exactly. This is not a live regression test of
 earlier objects. The generic XREF procedure has worked for other pilots, but
-its local export has an empty body; its Historic Activity result must be
-verified.
+its local export has an empty body; the Historic Activity pilot's XREF was
+subsequently verified as recorded above.
 
 The duplicate, state and XREF checks are not atomic, and Snowflake extracts
 can lag. ADF lookup output can expose the Account GUID and Activity Date.
@@ -180,14 +273,10 @@ duplicated or inconsistent, reconcile before deciding whether to retry.
 
 ## Work before a full load
 
-1. Complete the three-way pilot proof and UI date check. Resolve any
-   mismatch without creating another record; decide whether the synthetic
-   pilot should be corrected or retained.
-2. Agree the open scope, privacy, field, identity, status and date rules.
-   Locate and validate the missing source fields and target title field.
-3. Re-profile the current source, target, identities and duplicates. Design
-   a separate held-first, scalable DEV load with explicit exceptions,
-   access controls, bounded batches and uncertain-POST recovery.
-4. Reconcile approved loads across RE, Snowflake, Dynamics, XREF and audit.
-   Separately design and test the transition update path; this pilot does
-   not implement one.
+1. Continue bounded DEV batches when requested and reconcile each batch;
+   investigate identity and customer holds without repeating pilot checks.
+2. Resolve remaining mappings and privacy rules, including how to handle
+   multiple notes and whether the target title field exists.
+3. Address duplicate detection for existing activities without the chosen
+   Source ID, and investigate scaling and performance before a full run.
+4. Separately design and test the incremental update path.
