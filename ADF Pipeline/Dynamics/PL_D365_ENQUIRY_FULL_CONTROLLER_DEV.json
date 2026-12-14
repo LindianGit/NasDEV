@@ -1,0 +1,243 @@
+{
+    "name": "PL_D365_ENQUIRY_FULL_CONTROLLER_DEV",
+    "properties": {
+        "description": "DEV Enquiry load controller: a positive record count or ALL, processed in sequential bounded batches. Do not run alongside another Enquiry writer.",
+        "activities": [
+            {
+                "name": "SCR_ValidateEnquiryLoad",
+                "type": "Script",
+                "dependsOn": [],
+                "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                "typeProperties": {
+                    "scripts": [
+                        {
+                            "type": "NonQuery",
+                            "text": {
+                                "value": "EXECUTE IMMEDIATE $$ DECLARE V_COUNT VARCHAR DEFAULT BASE64_DECODE_STRING('@{base64(pipeline().parameters.RecordCount)}'); INVALID_REQUEST EXCEPTION (-20001, 'Enquiry requires the DEV create gate, a valid ID range and RecordCount of ALL or a positive whole number up to 2147483647.'); BEGIN IF (@{if(equals(pipeline().parameters.AllowDevCreate, true), '0', '1')} <> 0 OR @{if(and(greater(pipeline().parameters.FirstProposalId, 0), or(equals(pipeline().parameters.LastProposalId, 0), greaterOrEquals(pipeline().parameters.LastProposalId, pipeline().parameters.FirstProposalId))), '0', '1')} <> 0 OR NOT (UPPER(TRIM(V_COUNT)) = 'ALL' OR (REGEXP_LIKE(TRIM(V_COUNT), '[0-9]{1,10}') AND COALESCE(TRY_TO_NUMBER(TRIM(V_COUNT)), 0) BETWEEN 1 AND 2147483647))) THEN RAISE INVALID_REQUEST; END IF; END; $$;",
+                                "type": "Expression"
+                            }
+                        }
+                    ],
+                    "scriptBlockExecutionTimeout": "00:05:00"
+                }
+            },
+            {
+                "name": "SET_InitialRemaining",
+                "type": "SetVariable",
+                "dependsOn": [
+                    { "activity": "SCR_ValidateEnquiryLoad", "dependencyConditions": ["Succeeded"] }
+                ],
+                "typeProperties": {
+                    "variableName": "Remaining",
+                    "value": { "value": "@if(equals(toUpper(trim(pipeline().parameters.RecordCount)), 'ALL'), '0', string(int(trim(pipeline().parameters.RecordCount))))", "type": "Expression" }
+                }
+            },
+            {
+                "name": "UNTIL_EnquiryBatches",
+                "type": "Until",
+                "dependsOn": [
+                    { "activity": "SET_InitialRemaining", "dependencyConditions": ["Succeeded"] }
+                ],
+                "typeProperties": {
+                    "expression": {
+                        "value": "@or(or(variables('Done'), variables('BatchFailed')), and(not(equals(toUpper(trim(pipeline().parameters.RecordCount)), 'ALL')), equals(variables('Remaining'), '0')))",
+                        "type": "Expression"
+                    },
+                    "timeout": "7.00:00:00",
+                    "activities": [
+                        {
+                            "name": "LKP_NextEnquiry",
+                            "type": "Lookup",
+                            "dependsOn": [],
+                            "policy": { "timeout": "0.00:10:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                            "typeProperties": {
+                                "source": {
+                                    "type": "SnowflakeV2Source",
+                                    "query": {
+                                        "value": "SELECT RE_PROPOSAL_ID FROM INTEGRATION_DB.DYNAMICS.VW_D365_ENQUIRY_FULL_REQUESTS_DEV WHERE RE_PROPOSAL_ID >= @{pipeline().parameters.FirstProposalId} AND (@{if(equals(pipeline().parameters.LastProposalId, 0), 'TRUE', 'FALSE')} OR RE_PROPOSAL_ID <= @{if(greater(pipeline().parameters.LastProposalId, 0), string(pipeline().parameters.LastProposalId), '1')}) ORDER BY RE_PROPOSAL_ID LIMIT 1",
+                                        "type": "Expression"
+                                    },
+                                    "exportSettings": { "type": "SnowflakeExportCopyCommand" },
+                                    "treatDecimalAsString": true
+                                },
+                                "dataset": { "referenceName": "DS_Snowflake_Metadata", "type": "DatasetReference" },
+                                "firstRowOnly": false
+                            }
+                        },
+                        {
+                            "name": "IF_EnquiryAvailable",
+                            "type": "IfCondition",
+                            "dependsOn": [
+                                { "activity": "LKP_NextEnquiry", "dependencyConditions": ["Succeeded"] }
+                            ],
+                            "typeProperties": {
+                                "expression": { "value": "@greater(length(activity('LKP_NextEnquiry').output.value), 0)", "type": "Expression" },
+                                "ifTrueActivities": [
+                                    {
+                                        "name": "EXE_EnquiryBatch",
+                                        "type": "ExecutePipeline",
+                                        "dependsOn": [],
+                                        "typeProperties": {
+                                            "pipeline": { "referenceName": "PL_D365_ENQUIRY_FULL_DEV", "type": "PipelineReference" },
+                                            "waitOnCompletion": true,
+                                            "parameters": {
+                                                "PipelineId": "D365_ENQUIRY_FULL_DEV",
+                                                "SourceInstance": "SNOWFLAKE_DEV",
+                                                "EntityId": "ENQUIRY",
+                                                "TestRowsPerCombo": { "value": "@if(equals(toUpper(trim(pipeline().parameters.RecordCount)), 'ALL'), 10, if(greater(int(variables('Remaining')), 10), 10, int(variables('Remaining'))))", "type": "Expression" },
+                                                "FirstProposalId": { "value": "@pipeline().parameters.FirstProposalId", "type": "Expression" },
+                                                "LastProposalId": { "value": "@pipeline().parameters.LastProposalId", "type": "Expression" },
+                                                "AllowDevCreate": { "value": "@pipeline().parameters.AllowDevCreate", "type": "Expression" }
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "name": "SCR_ValidateEnquiryBatchResult",
+                                        "type": "Script",
+                                        "dependsOn": [
+                                            { "activity": "EXE_EnquiryBatch", "dependencyConditions": ["Succeeded"] }
+                                        ],
+                                        "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                                        "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                                        "typeProperties": {
+                                            "scripts": [
+                                                {
+                                                    "type": "NonQuery",
+                                                    "text": {
+                                                        "value": "EXECUTE IMMEDIATE $$ DECLARE INVALID_BATCH EXCEPTION (-20001, 'Enquiry batch returned an invalid dispatch count; reconcile before retrying.'); BEGIN IF (@{int(activity('EXE_EnquiryBatch').output.pipelineReturnValue.rowsDispatched)} < 1 OR @{int(activity('EXE_EnquiryBatch').output.pipelineReturnValue.rowsDispatched)} > @{if(equals(toUpper(trim(pipeline().parameters.RecordCount)), 'ALL'), 10, if(greater(int(variables('Remaining')), 10), 10, int(variables('Remaining'))))}) THEN RAISE INVALID_BATCH; END IF; END; $$;",
+                                                        "type": "Expression"
+                                                    }
+                                                }
+                                            ],
+                                            "scriptBlockExecutionTimeout": "00:05:00"
+                                        }
+                                    },
+                                    {
+                                        "name": "SET_NextRemaining",
+                                        "type": "SetVariable",
+                                        "dependsOn": [
+                                            { "activity": "SCR_ValidateEnquiryBatchResult", "dependencyConditions": ["Succeeded"] }
+                                        ],
+                                        "typeProperties": {
+                                            "variableName": "NextRemaining",
+                                            "value": { "value": "@if(equals(toUpper(trim(pipeline().parameters.RecordCount)), 'ALL'), '0', string(sub(int(variables('Remaining')), int(activity('EXE_EnquiryBatch').output.pipelineReturnValue.rowsDispatched))))", "type": "Expression" }
+                                        }
+                                    },
+                                    {
+                                        "name": "SET_Remaining",
+                                        "type": "SetVariable",
+                                        "dependsOn": [
+                                            { "activity": "SET_NextRemaining", "dependencyConditions": ["Succeeded"] }
+                                        ],
+                                        "typeProperties": {
+                                            "variableName": "Remaining",
+                                            "value": { "value": "@variables('NextRemaining')", "type": "Expression" }
+                                        }
+                                    },
+                                    {
+                                        "name": "SET_NextTotal",
+                                        "type": "SetVariable",
+                                        "dependsOn": [
+                                            { "activity": "SET_Remaining", "dependencyConditions": ["Succeeded"] }
+                                        ],
+                                        "typeProperties": {
+                                            "variableName": "NextTotal",
+                                            "value": { "value": "@string(add(int(variables('Total')), int(activity('EXE_EnquiryBatch').output.pipelineReturnValue.rowsDispatched)))", "type": "Expression" }
+                                        }
+                                    },
+                                    {
+                                        "name": "SET_Total",
+                                        "type": "SetVariable",
+                                        "dependsOn": [
+                                            { "activity": "SET_NextTotal", "dependencyConditions": ["Succeeded"] }
+                                        ],
+                                        "typeProperties": {
+                                            "variableName": "Total",
+                                            "value": { "value": "@variables('NextTotal')", "type": "Expression" }
+                                        }
+                                    }
+                                ],
+                                "ifFalseActivities": [
+                                    {
+                                        "name": "SET_NoMoreEnquiries",
+                                        "type": "SetVariable",
+                                        "dependsOn": [],
+                                        "typeProperties": { "variableName": "Done", "value": true }
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "name": "SET_LookupFailed",
+                            "type": "SetVariable",
+                            "dependsOn": [
+                                { "activity": "LKP_NextEnquiry", "dependencyConditions": ["Failed"] }
+                            ],
+                            "typeProperties": { "variableName": "BatchFailed", "value": true }
+                        },
+                        {
+                            "name": "SET_EnquiryBatchFailed",
+                            "type": "SetVariable",
+                            "dependsOn": [
+                                { "activity": "IF_EnquiryAvailable", "dependencyConditions": ["Failed"] }
+                            ],
+                            "typeProperties": { "variableName": "BatchFailed", "value": true }
+                        }
+                    ]
+                }
+            },
+            {
+                "name": "IF_EnquiryLoadFailed",
+                "type": "IfCondition",
+                "dependsOn": [
+                    { "activity": "UNTIL_EnquiryBatches", "dependencyConditions": ["Succeeded"] }
+                ],
+                "typeProperties": {
+                    "expression": { "value": "@variables('BatchFailed')", "type": "Expression" },
+                    "ifTrueActivities": [
+                        {
+                            "name": "FAIL_EnquiryLoad",
+                            "type": "Fail",
+                            "dependsOn": [],
+                            "typeProperties": {
+                                "message": "Enquiry lookup or batch failed. Stop and reconcile the entire last batch before any retry; do not clear tracking.",
+                                "errorCode": "ENQUIRY_BATCH_FAILED"
+                            }
+                        }
+                    ],
+                    "ifFalseActivities": [
+                        {
+                            "name": "SET_EnquiryLoadReturn",
+                            "type": "SetVariable",
+                            "dependsOn": [],
+                            "typeProperties": {
+                                "variableName": "pipelineReturnValue",
+                                "value": [
+                                    { "key": "rowsDispatched", "value": { "type": "Expression", "content": "@int(variables('Total'))" } }
+                                ],
+                                "setSystemVariable": true
+                            }
+                        }
+                    ]
+                }
+            }
+        ],
+        "concurrency": 1,
+        "parameters": {
+            "RecordCount": { "type": "string", "defaultValue": "1" },
+            "FirstProposalId": { "type": "int", "defaultValue": 1 },
+            "LastProposalId": { "type": "int", "defaultValue": 0 },
+            "AllowDevCreate": { "type": "bool", "defaultValue": false }
+        },
+        "variables": {
+            "Remaining": { "type": "String", "defaultValue": "0" },
+            "NextRemaining": { "type": "String", "defaultValue": "0" },
+            "Total": { "type": "String", "defaultValue": "0" },
+            "NextTotal": { "type": "String", "defaultValue": "0" },
+            "Done": { "type": "Boolean", "defaultValue": false },
+            "BatchFailed": { "type": "Boolean", "defaultValue": false }
+        },
+        "folder": { "name": "Dynamics" }
+    }
+}

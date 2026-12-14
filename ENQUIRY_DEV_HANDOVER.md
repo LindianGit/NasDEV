@@ -1,4 +1,81 @@
-# Enquiry DEV pilot handover
+# Enquiry DEV handover
+
+## Status at 14 December 2026
+
+The pilot and the standalone partial-load route have created Enquiries in DEV.
+The pilot's Dynamics ID and isolated Snowflake capture match. The new route has
+created 13 records: one Account test, one Contact test and an 11-record test.
+Tracking and XREF matched for all 13 in the supplied results.
+
+The controller accepts a positive record count or `ALL` and processes sequential
+bounded batches. A count of 11 was tested as batches of 10 and 1; `ALL` was
+not tested. This is not a full-volume load or an incremental process.
+
+### DEV test decisions and scope
+
+- Include all Proposal appeal classifications, including draft Community, as
+  Enquiries for the DEV test. This is not an approved general routing rule.
+- Use the RE Proposal name and GBP; omit source status and use the Dynamics
+  default for the DEV test. This is not an approved historical status mapping.
+- Resolve a unique Contact or Account through Prospect, Constituent and XREF.
+  Hold missing, ambiguous or suppressed identities.
+- Hold existing pilot, writeback and XREF identities. Proposal 361 must not be
+  recreated. Check the live customer and Source ID before each POST.
+- The Source ID duplicate check cannot find Opportunities lacking that same ID.
+  Do not use the submitted name as a duplicate check.
+
+The preview returned 37,886 Proposals and 2,934 potential candidates across
+the three classifications in the supplied results. These are point-in-time
+preview figures, not a count of created records or a guarantee of current
+eligibility.
+
+### Partial-load evidence
+
+| Test | Result |
+|---|---|
+| Pilot Proposal 361 | Dynamics and `ENQUIRY_TEST:361` capture both `330d76bb-47ee-f111-84e9-7c1e5202a949`; captured `2026-12-02 11:59:22.392 Z` |
+| Account Proposal 208 | `CREATED`; Dynamics/XREF `1583c5b2-b7f7-f111-a2d0-7c1e5202a949`; run `079ce28d-b150-4c18-bbe4-4b77a77cf85a` |
+| Contact Proposal 12968 | `CREATED`; Dynamics/XREF `c622abb2-c1f7-f111-a2d0-70a8a575b39d`; run `a4b4d61e-ee49-4135-aa5d-7921833968a4` |
+| Batch of 10 | 10 created with matching XREF; run `22f4a5de-c30c-4fe0-b38e-13579fc19fd5` |
+| Batch of 1 | 1 created with matching XREF; run `4ae2f024-fb84-489c-af11-982526077be7` |
+
+For Proposal 208, the user confirmed Source ID 208, GBP and Potential Donor
+The Gannochy Trust. The submitted Topic was `Proposal for The Gannochy Trust`;
+the user reported the displayed Topic as `The Gannocky Trust`. The reason for
+the name change is unconfirmed.
+
+For Proposal 12968, the preview resolved Contact ID
+`3987208d-1ce1-f111-84ea-70a8a575b5fc`; the user found the record and reported
+Potential Donor Jones Charitable Trust. The displayed Contact ID and Source ID
+were not independently supplied in the Dynamics readback.
+
+### Standalone load assets and operation
+
+| Asset | Local definition |
+|---|---|
+| Create-once tracking | [Enquiry full tracking](./MDM_DB/GOLD/Tables/ENQUIRY_FULL_TRACKING_DEV.sql) |
+| Eligibility preview | [Enquiry full preview](./INTEGRATION_DB/DYNAMICS/Views/VW_D365_ENQUIRY_FULL_PREVIEW_DEV.sql) |
+| Request payload | [Enquiry full requests](./INTEGRATION_DB/DYNAMICS/Views/VW_D365_ENQUIRY_FULL_REQUESTS_DEV.sql) |
+| Start and capture | [Enquiry tracking procedures](./MDM_DB/GOLD/Procedures/SP_ENQUIRY_FULL_TRACKING_DEV.sql) |
+| Sequential batch worker | [Enquiry batch pipeline](<./ADF Pipeline/Dynamics/PL_D365_ENQUIRY_FULL_DEV.json>) |
+| Count-or-ALL controller | [Enquiry controller](<./ADF Pipeline/Dynamics/PL_D365_ENQUIRY_FULL_CONTROLLER_DEV.json>) |
+
+The user compiled the SQL in DEV and validated both ADF pipelines. For a new
+DEV deployment, the pilot tracking table is a preview prerequisite; then create
+the full tracking table, preview, request view and tracking procedures, in that
+order. The tracking table is create-once: never replace or clear it.
+
+Run the controller, not an overlapping worker or another Enquiry writer.
+`RecordCount` is `1`, `5`, `10`, `ALL`, or another positive whole number;
+the default is `1`. `FirstProposalId` sets the lower bound and
+`LastProposalId=0` means no upper bound. `AllowDevCreate` defaults to false.
+`ALL` means all currently eligible records in the selected range, not held
+records; its path has not been tested. It is not a fixed source snapshot.
+Each worker batch has its own run ID. After a failed or uncertain run,
+reconcile the whole last batch before retrying; later iterations within that
+batch may have executed. Do not clear the ledger or blindly retry.
+
+## Pilot history
 
 ## Status at 2 December 2026
 
@@ -6,9 +83,8 @@ One RE Proposal was used to create a minimal Enquiry in Dynamics DEV.
 ADF success was reported, and live Dynamics readback confirmed the created
 record, source reference, Account relationship and GBP currency.
 
-**Dynamics creation is verified; final Snowflake capture evidence remains
-outstanding.** This is a one-record technical pilot, not a complete workbook
-mapping, a full load or an ongoing update process. Do not rerun the POST.
+This was a one-record technical pilot, not a complete workbook mapping.
+Its Snowflake capture was later confirmed. Do not rerun the pilot POST.
 
 | Item | Value |
 |---|---|
@@ -187,7 +263,7 @@ routes was not performed.
 | Dynamics record creation and readback | Confirmed |
 | Expected Account and GBP currency | Confirmed |
 | Returned state/status | `statecode=0`, `statuscode=1`; neither was explicitly sent |
-| Snowflake captured GUID and timestamp | Not yet supplied |
+| Snowflake captured GUID and timestamp | Confirmed: matching `ENQUIRY_TEST:361` capture |
 | Zero dispatchable requests after execution | Not yet supplied |
 | Separate audit/log results | Not yet supplied |
 | ADF validation confirmation, publication and run ID | Not supplied separately |
@@ -201,7 +277,8 @@ confirmed the cause.
 
 Do not use the submitted marker name as reliable duplicate detection.
 Find the record in Enquiries using Source ID 361 or its Dynamics GUID.
-Confirm naming behaviour before implementing the full Topic mapping.
+The subsequent DEV test sends the RE Proposal name, but Dynamics also changed
+the Topic for Proposal 208. The general Topic behaviour remains unconfirmed.
 
 ## Business questions and full-load decisions
 
@@ -232,45 +309,18 @@ and routing rules remain provisional. The broader
 including `PROPOSAL_APPEAL_SPLIT` and `PROPOSAL_OUTCOME_MAP`, were not closed
 by this isolated pilot.
 
-## Immediate verification still required
-
-Run in Snowflake DEV:
-
-```sql
-SELECT TEST_KEY, D365_GUID, CAPTURED_AT
-FROM AUDIT_DB.MONITORING.ENQUIRY_PILOT_TRACKING_DEV;
-
-SELECT COUNT(*) AS DISPATCHABLE_ROWS
-FROM INTEGRATION_DB.DYNAMICS.VW_D365_ENQUIRY_PILOT_REQUESTS_DEV;
-```
-
-Expected:
-
-- Exactly one tracking row for `ENQUIRY_TEST:361`.
-- Captured GUID `330d76bb-47ee-f111-84e9-7c1e5202a949`.
-- Zero dispatchable rows.
-
-Direct Dynamics readback:
-
-```text
-https://nasdatamig.crm11.dynamics.com/api/data/v9.2/opportunities(330d76bb-47ee-f111-84e9-7c1e5202a949)?$select=opportunityid,name,mha_source,mha_sourceid,_customerid_value,_transactioncurrencyid_value,statecode,statuscode
-```
-
-Retain the ADF run ID and audit evidence. If verification is unexpected,
-reconcile the existing Dynamics record and tracking; do not rerun the POST
-or clear guards.
-
 ## Before a full load
 
-Complete the business mappings, resolve parent identities, investigate naming
-and default behaviour, and implement generalised duplicate protection, capture
-and recovery. Validate representative records and controlled batches before
-increasing volume. Do not simply remove the pilot's fixed source filters.
+The standalone route provides partial-load tracking, duplicate checks and
+bounded batching. `ALL`, full-volume performance and recovery have not been
+tested. Review routing, naming, defaults and remaining business mappings as
+needed; missing mappings do not by themselves block otherwise eligible records.
+Investigate held identities and uncertain creates before retrying them.
 
 RE retirement does not itself prevent historical migration from retained
 Snowflake data, provided Proposal/Prospect extracts, XREF, golden records,
 metadata and permissions remain available. This fixed pilot does not provide
 ongoing post-RE integration.
 
-**Current conclusion: one minimal Enquiry creation is verified in Dynamics DEV;
-capture verification and full-load readiness remain outstanding.**
+**Current conclusion: partial DEV creates are verified; `ALL`, full-volume
+execution and incremental loading remain unverified.**
