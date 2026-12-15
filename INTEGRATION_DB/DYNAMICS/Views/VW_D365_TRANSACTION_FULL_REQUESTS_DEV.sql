@@ -1,0 +1,130 @@
+CREATE OR REPLACE VIEW INTEGRATION_DB.DYNAMICS.VW_D365_TRANSACTION_FULL_REQUESTS_DEV AS
+
+-- Bounded DEV partial load only. This separate route does not change the
+-- shared Gift outbox, reference gates or Transaction Line processing.
+WITH GIFT_TYPES AS (
+    SELECT RE_GIFT_TYPE_CODE, COUNT(DISTINCT D365_TARGET) AS TARGET_COUNT,
+        MIN(D365_TARGET) AS D365_TARGET
+    FROM INTEGRATION_DB.DYNAMICS.VW_D365_REF_GIFT_TYPE
+    GROUP BY RE_GIFT_TYPE_CODE
+),
+SOURCE_GIFTS AS (
+    SELECT ID, COUNT(*) AS SOURCE_ROWS, MIN(ADJUSTMENTREASON) AS ADJUSTMENT_REASON
+    FROM RAW.RAISERS_EDGE.VW_ODS_T_GIFTS
+    GROUP BY ID
+),
+SOURCE_REQUESTS AS (
+    SELECT
+        TO_VARCHAR(T.RE_GIFT_ID) AS SOURCE_RECORD_ID,
+        'TRANSACTION:' || TO_VARCHAR(T.RE_GIFT_ID) AS GOLDEN_RECORD_ID,
+        LOWER(UUID_STRING(
+            '6ba7b810-9dad-11d1-80b4-00c04fd430c8',
+            'nas:raisers_edge:transaction:' || TO_VARCHAR(T.RE_GIFT_ID)
+        )) AS TARGET_GUID,
+        M.API_BASE_URL,
+        OBJECT_CONSTRUCT(
+            'mha_sourceid', TO_VARCHAR(T.RE_GIFT_ID),
+            'mha_source', NULLIF(TRIM(T.RE_IMPORT_ID), ''),
+            'msnfp_amount', T.RE_AMOUNT,
+            'msnfp_bookdate',
+                TO_CHAR(TRY_TO_DATE(LEFT(TRIM(T.RE_GIFT_DATE), 10), 'YYYY-MM-DD'), 'YYYY-MM-DD'),
+            'msnfp_depositdate',
+                TO_CHAR(TRY_TO_DATE(LEFT(TRIM(T.RE_RECEIPT_DATE), 10), 'YYYY-MM-DD'), 'YYYY-MM-DD'),
+            'msnfp_posteddate',
+                TO_CHAR(TRY_TO_DATE(LEFT(TRIM(T.RE_POST_DATE), 10), 'YYYY-MM-DD'), 'YYYY-MM-DD'),
+            'msnfp_CustomerId_contact@odata.bind',
+                IFF(T.DONOR_TYPE = 'contact', '/contacts(' || T.DONOR_D365_ID || ')', NULL),
+            'msnfp_CustomerId_account@odata.bind',
+                IFF(T.DONOR_TYPE = 'account', '/accounts(' || T.DONOR_D365_ID || ')', NULL),
+            'msnfp_description', IFF(NULLIF(TRIM(S.ADJUSTMENT_REASON), '') IS NOT NULL,
+                'Gift Adjustment Reason: ' || TRIM(S.ADJUSTMENT_REASON), NULL)
+            -- For a confirmed optional mapping, expose the source in the
+            -- Transaction or source view and add it here. Example only:
+            -- 'confirmed_target_field', SOURCE_VALUE.
+        ) AS REQUEST_BODY,
+        COALESCE(NULLIF(TRIM(T.RE_IMPORT_ID), ''), '') AS RE_IMPORT_ID
+    FROM INTEGRATION_DB.DYNAMICS.VW_D365_MSNFP_TRANSACTION AS T
+    INNER JOIN INTEGRATION_DB.DYNAMICS.VW_D365_TRANSACTION_INCREMENTAL_PREVIEW_DEV AS P
+        ON P.RE_GIFT_ID = T.RE_GIFT_ID
+    INNER JOIN GIFT_TYPES AS G
+        ON G.RE_GIFT_TYPE_CODE = T.RE_GIFT_TYPE_CODE
+    INNER JOIN SOURCE_GIFTS AS S
+        ON S.ID = T.RE_GIFT_ID AND S.SOURCE_ROWS = 1
+    CROSS JOIN AUDIT_DB.CONFIG.PIPELINE_METADATA AS M
+    WHERE M.PIPELINE_ID = 'D365_WRITEBACK'
+      AND M.SOURCE_INSTANCE = 'SNOWFLAKE_DEV'
+      AND M.ENTITY_ID = 'CAMPAIGN'
+      AND M.API_BASE_URL = 'https://nasdatamig.crm11.dynamics.com/api/data/v9.2'
+      AND P.INCREMENTAL_ROUTE = 'CREATE_HELD'
+      AND G.TARGET_COUNT = 1
+      AND G.D365_TARGET = 'TRANSACTION'
+      AND T.D365_TARGET = 'TRANSACTION'
+      AND REGEXP_LIKE(TO_VARCHAR(T.RE_GIFT_ID), '[0-9]+')
+      AND T.DONOR_TYPE IN ('contact', 'account')
+      AND T.DONOR_D365_ID IS NOT NULL
+      AND REGEXP_LIKE(LOWER(T.DONOR_D365_ID),
+          '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+      AND T.RE_AMOUNT IS NOT NULL
+      AND TRY_TO_DECIMAL(TO_VARCHAR(T.RE_AMOUNT), 38, 2) = T.RE_AMOUNT
+      AND T.RE_AMOUNT BETWEEN -1000000000 AND 1000000000
+      AND LENGTH(COALESCE(TRIM(T.RE_IMPORT_ID), '')) <= 100
+      AND (NULLIF(TRIM(S.ADJUSTMENT_REASON), '') IS NULL
+           OR LENGTH('Gift Adjustment Reason: ' || TRIM(S.ADJUSTMENT_REASON)) <= 2000)
+      AND TRY_TO_DATE(LEFT(TRIM(T.RE_GIFT_DATE), 10), 'YYYY-MM-DD') IS NOT NULL
+      AND (NULLIF(TRIM(T.RE_RECEIPT_DATE), '') IS NULL
+           OR TRY_TO_DATE(LEFT(TRIM(T.RE_RECEIPT_DATE), 10), 'YYYY-MM-DD') IS NOT NULL)
+      AND (NULLIF(TRIM(T.RE_POST_DATE), '') IS NULL
+           OR TRY_TO_DATE(LEFT(TRIM(T.RE_POST_DATE), 10), 'YYYY-MM-DD') IS NOT NULL)
+      -- Gift Aid, currency and split attribution are not inferred from the
+      -- one-record pilot.
+    QUALIFY COUNT(*) OVER (PARTITION BY T.RE_GIFT_ID) = 1
+),
+READY AS (
+    SELECT
+        S.SOURCE_RECORD_ID,
+        S.GOLDEN_RECORD_ID,
+        S.TARGET_GUID,
+        S.API_BASE_URL || '/msnfp_transactions(' || S.TARGET_GUID || ')' AS REQUEST_URL,
+        S.REQUEST_BODY,
+        S.RE_IMPORT_ID
+    FROM SOURCE_REQUESTS AS S
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM MDM_DB.GOLD.TRANSACTION_FULL_TRACKING_DEV AS L
+        WHERE L.SOURCE_RECORD_ID = S.SOURCE_RECORD_ID
+    )
+      AND NOT EXISTS (
+        SELECT 1
+        FROM AUDIT_DB.MONITORING.D365_WRITEBACK_STATE AS W
+        WHERE W.ENTITY_ID = 'TRANSACTION'
+          AND W.GOLDEN_RECORD_ID = S.GOLDEN_RECORD_ID
+    )
+      AND NOT EXISTS (
+        SELECT 1
+        FROM MDM_DB.GOLD.GIFT_D365_IDENTITY AS I
+        WHERE I.ENTITY_ID = 'TRANSACTION'
+          AND LOWER(TRIM(I.D365_GUID)) = S.TARGET_GUID
+    )
+      AND NOT EXISTS (
+        SELECT 1
+        FROM MDM_DB.GOLD.XREF AS X
+        WHERE X.SOURCE_SYSTEM = 'DYNAMICS'
+          AND X.GOLDEN_RECORD_ID LIKE 'TRANSACTION:%'
+          AND LOWER(TRIM(X.SOURCE_RECORD_ID)) = S.TARGET_GUID
+    )
+)
+SELECT
+    SOURCE_RECORD_ID,
+    GOLDEN_RECORD_ID,
+    TARGET_GUID,
+    REQUEST_URL,
+    REQUEST_BODY,
+    MD5(TO_VARCHAR(REQUEST_BODY)) AS PAYLOAD_MD5,
+    RE_IMPORT_ID,
+    MD5(TO_VARCHAR(ARRAY_CONSTRUCT(
+        SOURCE_RECORD_ID, TARGET_GUID, REQUEST_URL, REQUEST_BODY, RE_IMPORT_ID
+    ))) AS REQUEST_MD5
+FROM READY;
+
+GRANT SELECT ON VIEW INTEGRATION_DB.DYNAMICS.VW_D365_TRANSACTION_FULL_REQUESTS_DEV
+TO ROLE R_NAS_ETL_DEV;

@@ -1,0 +1,229 @@
+{
+  "name": "PL_D365_TRANSACTION_FULL_DEV",
+  "properties": {
+    "description": "Sequential DEV Transaction creates. The create gate defaults off; use one Gift writer.",
+    "concurrency": 1,
+    "activities": [
+      {
+        "name": "SCR_ValidateContext",
+        "type": "Script",
+        "dependsOn": [],
+        "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+        "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+        "typeProperties": {
+          "scripts": [{
+            "type": "NonQuery",
+            "text": {
+              "value": "EXECUTE IMMEDIATE $$ DECLARE CREATE_DISABLED EXCEPTION (-20001, 'Transaction DEV create gate is off.'); INVALID_SELECTION EXCEPTION (-20002, 'Transaction row count must be 1 to 10 and Gift ID range must be valid.'); BEGIN IF (@{if(equals(pipeline().parameters.AllowDevCreate, true), '1', '0')} <> 1) THEN RAISE CREATE_DISABLED; END IF; IF (@{if(and(and(greater(pipeline().parameters.TestRowsPerCombo, 0), lessOrEquals(pipeline().parameters.TestRowsPerCombo, 10)), and(greater(pipeline().parameters.FirstGiftId, 0), or(equals(pipeline().parameters.LastGiftId, 0), greaterOrEquals(pipeline().parameters.LastGiftId, pipeline().parameters.FirstGiftId)))), '1', '0')} <> 1) THEN RAISE INVALID_SELECTION; END IF; END; $$;",
+              "type": "Expression"
+            }
+          }],
+          "scriptBlockExecutionTimeout": "00:05:00"
+        }
+      },
+      {
+        "name": "LKP_Requests",
+        "type": "Lookup",
+        "dependsOn": [{ "activity": "SCR_ValidateContext", "dependencyConditions": ["Succeeded"] }],
+        "policy": { "timeout": "0.00:10:00", "retry": 0, "secureInput": true, "secureOutput": true },
+        "typeProperties": {
+          "source": {
+            "type": "SnowflakeV2Source",
+            "query": {
+              "value": "SELECT SOURCE_RECORD_ID, GOLDEN_RECORD_ID, TARGET_GUID, REQUEST_URL, REQUEST_BODY, RE_IMPORT_ID, REQUEST_MD5, COUNT(*) OVER () AS READY_REQUEST_COUNT FROM INTEGRATION_DB.DYNAMICS.VW_D365_TRANSACTION_FULL_REQUESTS_DEV WHERE TRY_TO_NUMBER(SOURCE_RECORD_ID) >= @{string(pipeline().parameters.FirstGiftId)} AND (@{if(equals(pipeline().parameters.LastGiftId, 0), 'TRUE', 'FALSE')} OR TRY_TO_NUMBER(SOURCE_RECORD_ID) <= @{if(greater(pipeline().parameters.LastGiftId, 0), string(pipeline().parameters.LastGiftId), '1')}) QUALIFY ROW_NUMBER() OVER (ORDER BY TRY_TO_NUMBER(SOURCE_RECORD_ID), SOURCE_RECORD_ID) <= @{if(equals(pipeline().parameters.TestRowsPerCombo, 0), '2147483647', string(pipeline().parameters.TestRowsPerCombo))}",
+              "type": "Expression"
+            },
+            "exportSettings": { "type": "SnowflakeExportCopyCommand" },
+            "treatDecimalAsString": true
+          },
+          "dataset": { "referenceName": "DS_Snowflake_Metadata", "type": "DatasetReference" },
+          "firstRowOnly": false
+        }
+      },
+      {
+        "name": "SCR_ValidateRequests",
+        "type": "Script",
+        "dependsOn": [{ "activity": "LKP_Requests", "dependencyConditions": ["Succeeded"] }],
+        "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+        "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+        "typeProperties": {
+          "scripts": [{
+            "type": "NonQuery",
+            "text": {
+              "value": "EXECUTE IMMEDIATE $$ DECLARE INCOMPLETE_LOOKUP EXCEPTION (-20001, 'Transaction request lookup is empty or incomplete; check Gift holds and Lookup limits.'); BEGIN IF (@{length(activity('LKP_Requests').output.value)} = 0 OR @{length(activity('LKP_Requests').output.value)} <> LEAST(@{if(empty(activity('LKP_Requests').output.value), '0', string(first(activity('LKP_Requests').output.value).READY_REQUEST_COUNT))}, @{if(equals(pipeline().parameters.TestRowsPerCombo, 0), '2147483647', string(pipeline().parameters.TestRowsPerCombo))})) THEN RAISE INCOMPLETE_LOOKUP; END IF; END; $$;",
+              "type": "Expression"
+            }
+          }],
+          "scriptBlockExecutionTimeout": "00:05:00"
+        }
+      },
+      {
+        "name": "FE_Requests",
+        "type": "ForEach",
+        "dependsOn": [{ "activity": "SCR_ValidateRequests", "dependencyConditions": ["Succeeded"] }],
+        "typeProperties": {
+          "items": { "value": "@activity('LKP_Requests').output.value", "type": "Expression" },
+          "isSequential": true,
+          "activities": [
+            {
+              "name": "WEB_DuplicateCheck",
+              "type": "WebActivity",
+              "dependsOn": [],
+              "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+              "typeProperties": {
+                "method": "GET",
+                "headers": { "Accept": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0" },
+                "url": {
+                  "value": "@concat('https://nasdatamig.crm11.dynamics.com/api/data/v9.2/msnfp_transactions?$select=msnfp_transactionid&$top=1&$filter=', uriComponent(concat('mha_sourceid eq ''', string(item().SOURCE_RECORD_ID), '''', if(empty(item().RE_IMPORT_ID), '', concat(' or mha_sourceid eq ''', replace(string(item().RE_IMPORT_ID), '''', ''''''), '''')))))",
+                  "type": "Expression"
+                },
+                "authentication": {
+                  "resource": "https://nasdatamig.crm11.dynamics.com",
+                  "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" }
+                }
+              }
+            },
+            {
+              "name": "SCR_ValidateDuplicateCheck",
+              "type": "Script",
+              "dependsOn": [{ "activity": "WEB_DuplicateCheck", "dependencyConditions": ["Succeeded"] }],
+              "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+              "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+              "typeProperties": {
+                "scripts": [{
+                  "type": "NonQuery",
+                  "text": {
+                    "value": "EXECUTE IMMEDIATE $$ DECLARE V_RESPONSE VARIANT DEFAULT TRY_PARSE_JSON(BASE64_DECODE_STRING('@{base64(string(activity('WEB_DuplicateCheck').output))}')); INCOMPLETE_CHECK EXCEPTION (-20001, 'Transaction duplicate check returned an incomplete response.'); BEGIN IF (COALESCE(TYPEOF(GET(V_RESPONSE, 'value')), 'MISSING') <> 'ARRAY' OR (ARRAY_SIZE(GET(V_RESPONSE, 'value')) = 0 AND GET(V_RESPONSE, '@odata.nextLink') IS NOT NULL)) THEN RAISE INCOMPLETE_CHECK; END IF; END; $$;",
+                    "type": "Expression"
+                  }
+                }],
+                "scriptBlockExecutionTimeout": "00:05:00"
+              }
+            },
+            {
+              "name": "IF_Duplicate",
+              "type": "IfCondition",
+              "dependsOn": [{ "activity": "SCR_ValidateDuplicateCheck", "dependencyConditions": ["Succeeded"] }],
+              "typeProperties": {
+                "expression": { "value": "@greater(length(activity('WEB_DuplicateCheck').output.value), 0)", "type": "Expression" },
+                "ifTrueActivities": [
+                  {
+                    "name": "SCR_HoldDuplicate",
+                    "type": "Script",
+                    "dependsOn": [],
+                    "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                    "typeProperties": {
+                      "scripts": [{
+                        "type": "NonQuery",
+                        "text": {
+                          "value": "CALL MDM_DB.GOLD.SP_RESERVE_TRANSACTION_FULL_DEV('@{item().SOURCE_RECORD_ID}', '@{item().REQUEST_MD5}', '@{pipeline().RunId}', 'HOLD_DUPLICATE');",
+                          "type": "Expression"
+                        }
+                      }],
+                      "scriptBlockExecutionTimeout": "00:05:00"
+                    }
+                  }
+                ],
+                "ifFalseActivities": [
+                  {
+                    "name": "SCR_Reserve",
+                    "type": "Script",
+                    "dependsOn": [],
+                    "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                    "typeProperties": {
+                      "scripts": [{
+                        "type": "NonQuery",
+                        "text": {
+                          "value": "CALL MDM_DB.GOLD.SP_RESERVE_TRANSACTION_FULL_DEV('@{item().SOURCE_RECORD_ID}', '@{item().REQUEST_MD5}', '@{pipeline().RunId}', 'STARTED');",
+                          "type": "Expression"
+                        }
+                      }],
+                      "scriptBlockExecutionTimeout": "00:05:00"
+                    }
+                  },
+                  {
+                    "name": "WEB_Create",
+                    "type": "WebActivity",
+                    "dependsOn": [{ "activity": "SCR_Reserve", "dependencyConditions": ["Succeeded"] }],
+                    "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "typeProperties": {
+                      "method": "PATCH",
+                      "headers": { "Accept": "application/json", "Content-Type": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0", "If-None-Match": "*", "Prefer": "return=representation" },
+                      "url": { "value": "@concat(item().REQUEST_URL, '?$select=msnfp_transactionid')", "type": "Expression" },
+                      "body": { "value": "@item().REQUEST_BODY", "type": "Expression" },
+                      "authentication": {
+                        "resource": "https://nasdatamig.crm11.dynamics.com",
+                        "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" }
+                      }
+                    }
+                  },
+                  {
+                    "name": "SCR_VerifyCreatedId",
+                    "type": "Script",
+                    "dependsOn": [{ "activity": "WEB_Create", "dependencyConditions": ["Succeeded"] }],
+                    "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                    "typeProperties": {
+                      "scripts": [{
+                        "type": "NonQuery",
+                        "text": {
+                          "value": "EXECUTE IMMEDIATE $$ DECLARE V_RETURNED VARCHAR DEFAULT BASE64_DECODE_STRING('@{base64(string(activity('WEB_Create').output.msnfp_transactionid))}'); ID_MISMATCH EXCEPTION (-20001, 'Transaction ID missing or mismatched; reconcile before retrying.'); BEGIN IF (NULLIF(TRIM(V_RETURNED), '') IS NULL OR LOWER(TRIM(V_RETURNED)) <> LOWER('@{item().TARGET_GUID}')) THEN RAISE ID_MISMATCH; END IF; END; $$;",
+                          "type": "Expression"
+                        }
+                      }],
+                      "scriptBlockExecutionTimeout": "00:05:00"
+                    }
+                  },
+                  {
+                    "name": "SCR_Capture",
+                    "type": "Script",
+                    "dependsOn": [{ "activity": "SCR_VerifyCreatedId", "dependencyConditions": ["Succeeded"] }],
+                    "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                    "typeProperties": {
+                      "scripts": [{
+                        "type": "NonQuery",
+                        "text": {
+                          "value": "CALL MDM_DB.GOLD.SP_CAPTURE_GIFT_D365_ID('SNOWFLAKE_DEV', 'TRANSACTION', '@{item().SOURCE_RECORD_ID}', '@{item().TARGET_GUID}');",
+                          "type": "Expression"
+                        }
+                      }],
+                      "scriptBlockExecutionTimeout": "00:05:00"
+                    }
+                  },
+                  {
+                    "name": "SCR_Finish",
+                    "type": "Script",
+                    "dependsOn": [{ "activity": "SCR_Capture", "dependencyConditions": ["Succeeded"] }],
+                    "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                    "typeProperties": {
+                      "scripts": [{
+                        "type": "NonQuery",
+                        "text": {
+                          "value": "CALL MDM_DB.GOLD.SP_FINISH_TRANSACTION_FULL_DEV('@{item().SOURCE_RECORD_ID}', '@{item().TARGET_GUID}', '@{pipeline().RunId}');",
+                          "type": "Expression"
+                        }
+                      }],
+                      "scriptBlockExecutionTimeout": "00:05:00"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "parameters": {
+      "TestRowsPerCombo": { "type": "int", "defaultValue": 10 },
+      "FirstGiftId": { "type": "int", "defaultValue": 1 },
+      "LastGiftId": { "type": "int", "defaultValue": 0 },
+      "AllowDevCreate": { "type": "bool", "defaultValue": false }
+    },
+    "folder": { "name": "Dynamics" },
+    "annotations": []
+  }
+}

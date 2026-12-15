@@ -43,6 +43,7 @@ population load is implied.
 | Event and Contact | Event Participant | The verified participant pilot required its Event and a unique Contact. Parent lookup readback and status-source precedence remain to be confirmed before scaling. See [Event Participant handover](EVENT_PARTICIPANT_DEV_HANDOVER.md). |
 | Membership Category and Contact or Account | Membership | The existing Membership view requires one active, uniquely resolved Category and one customer identity. The 11 historical Category name matches remain under review; newly captured IDs must be available to the Membership view. See [Membership Category handover](MEMBERSHIP_CATEGORY_DEV_HANDOVER.md) and [Membership view](INTEGRATION_DB/DYNAMICS/Views/VW_D365_MSNFP_MEMBERSHIP.sql). |
 | Contact and Payment Method | Direct Debit test | The successful DEV test linked both. The missing Payment Method was a likely, not proven, cause of earlier failures; this does not establish a general real-data rule. See [Direct Debit handover](DIRECT_DEBIT_DEV_HANDOVER.md). |
+| Transaction | Transaction Line | The Gift pilot created and captured its Transaction before its line. This confirms the dependency for that pilot, not readiness for the wider Gift load. |
 
 Existing Dynamics parents may be used when their identity is resolved and
 appropriate; the order does not require recreating them. Keep missing or
@@ -52,3 +53,77 @@ confirmed or changed.
 Tracking identifies records for possible removal; it does not by itself
 provide a tested removal-and-reload process. That process must be verified
 before it is relied on.
+
+## Transaction preparation
+
+The existing Transaction view and Gift request outbox remain held. The
+[incremental routing preview](INTEGRATION_DB/DYNAMICS/Views/VW_D365_TRANSACTION_INCREMENTAL_PREVIEW_DEV.sql)
+distinguishes uncaptured candidates, consistently captured identities and
+identity conflicts; all routes are held. It does not detect changes or send
+requests. Possible existing Dynamics matches must be resolved before a create.
+
+Gift-type scope, split attribution, Dynamics automation and conditional Gift
+Aid claim-status gates remain open in the shared reference. The user approved
+a bounded DEV-only Transaction partial load without those blanket holds.
+Financial update fields and change detection remain undecided, so no
+Transaction update PATCH is prepared for execution.
+
+### Local create processing
+
+The local [FULL worker](<ADF Pipeline/Dynamics/PL_D365_TRANSACTION_FULL_DEV.json>)
+and [incremental worker](<ADF Pipeline/Dynamics/PL_D365_TRANSACTION_INCREMENTAL_DEV.json>)
+implement the same standalone sequential create route. Both default to
+`AllowDevCreate = false`. Incremental also requires the explicit
+`AllowCreateOnly` parameter: it does not detect changes or update existing
+records, and must not be presented as complete upsert processing.
+
+The workers use these new objects, in dependency order:
+
+1. [Create-once ledger](MDM_DB/GOLD/Tables/TRANSACTION_FULL_TRACKING_DEV.sql).
+   Never replace or clear this table.
+2. The incremental routing preview above, already reported compiled by the user.
+3. [Create request view](INTEGRATION_DB/DYNAMICS/Views/VW_D365_TRANSACTION_FULL_REQUESTS_DEV.sql).
+4. [Reservation and completion procedures](MDM_DB/GOLD/Procedures/SP_TRANSACTION_FULL_TRACKING_DEV.sql).
+
+The request view builds its payload from resolved Transaction source fields
+and the existing Gift-type reference, but not the preview's draft payload or
+the disabled shared Gift outbox. It is an explicit
+DEV-only exception to the shared blanket holds; it does not change those holds
+for any other route. Only uniquely classified Transaction types are eligible;
+the reference classifications have not been signed off for wider use. It
+requires a unique source and resolved, unsuppressed donor, valid amount and
+dates, and no known captured or duplicate identity.
+
+The first request lookup returned zero rows: a diagnostic showed 26,681 rows
+passed source, donor and data checks, but all failed the draft-payload check.
+The request view was changed locally to build its payload directly from
+validated fields; this change has not yet been compiled or run in DEV.
+
+The payload sends RE Gift ID, Import ID as `mha_source` when present, amount,
+Gift/receipt/post dates, resolved donor, and an adjustment reason when present.
+Gift Aid, currency and split attribution are omitted rather than copied from
+the single-record pilot. The workbook marks Tax Claim Applicable as required
+for migration and lists its default as Yes; the user explicitly accepted the
+potentially incorrect Dynamics default for this bounded DEV test only. The
+live default has not been verified. Dynamics may reject the request or apply
+defaults to omitted fields; check the actual created record in DEV. Other
+unmapped fields remain omitted. This exception does not approve full-volume
+use or production financial rules.
+
+The worker checks the live target for the Gift ID and, when present, Import ID,
+then reserves the source ID and request fingerprint before a conditional
+create-only PATCH. It verifies the returned ID, calls the existing Gift
+identity/XREF capture procedure, and marks the ledger created. An existing live
+match is held in the ledger. A failed or uncertain write, an unexpected
+response, a capture failure or an interrupted run can leave `STARTED`: inspect
+the whole affected batch in Dynamics, the ledger and XREF before any retry.
+Use one writer across all Gift pipelines, including the pilot and these workers.
+Neither new worker sends Transaction Lines.
+
+The workers default to 10 selected requests and currently accept only 1–10;
+`0`/all remains disabled for this bounded exception. ADF Lookup has
+5,000-row/4-MB limits; an empty or incomplete lookup fails before dispatch.
+Selection can include live duplicates, so its count is not a guaranteed create
+count. These objects have not been compiled or run in DEV, and the conditional
+create and capture path is not yet proven by the earlier POST-based pilot.
+Incremental processing must not be tested until authorised.
