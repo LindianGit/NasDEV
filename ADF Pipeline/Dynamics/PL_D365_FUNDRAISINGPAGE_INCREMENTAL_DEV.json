@@ -1,0 +1,954 @@
+{
+    "name":  "PL_D365_FUNDRAISINGPAGE_INCREMENTAL_DEV",
+    "properties":  {
+                       "description":  "DEV incremental creates and updates; both gates default off. Use one writer across all Fundraising Page pipelines.",
+                       "concurrency":  1,
+                       "activities":  [
+                                          {
+                                              "name":  "SCR_ValidateIncremental",
+                                              "type":  "Script",
+                                              "dependsOn":  [
+
+                                                            ],
+                                              "policy":  {
+                                                             "timeout":  "0.00:05:00",
+                                                             "retry":  0,
+                                                             "secureInput":  true,
+                                                             "secureOutput":  true
+                                                         },
+                                              "linkedServiceName":  {
+                                                                        "referenceName":  "LS_Snowflake",
+                                                                        "type":  "LinkedServiceReference"
+                                                                    },
+                                              "typeProperties":  {
+                                                                     "scripts":  [
+                                                                                     {
+                                                                                         "type":  "NonQuery",
+                                                                                         "text":  {
+                                                                                                      "value":  "EXECUTE IMMEDIATE $$ DECLARE V_METADATA_ROWS NUMBER; DISABLED EXCEPTION (-20001, 'Fundraising Page incremental create and update gates must both be enabled.'); INVALID_CONTEXT EXCEPTION (-20002, 'Fundraising Page incremental context or selection is invalid.'); INVALID_RANGE EXCEPTION (-20003, 'Fundraising Page attribute ID range is invalid.'); INVALID_METADATA EXCEPTION (-20004, 'Fundraising Page DEV connection metadata is missing or ambiguous.'); BEGIN IF (@{if(and(equals(pipeline().parameters.AllowDevCreate, true), equals(pipeline().parameters.AllowDevUpdate, true)), '1', '0')} <> 1) THEN RAISE DISABLED; END IF; IF (@{if(and(equals(pipeline().parameters.PipelineId, 'D365_FUNDRAISINGPAGE_INCREMENTAL_DEV'), and(equals(pipeline().parameters.SourceInstance, 'SNOWFLAKE_DEV'), and(equals(pipeline().parameters.EntityId, 'FUNDRAISINGPAGE'), and(not(empty(pipeline().RunId)), and(greaterOrEquals(pipeline().parameters.TestRowsPerCombo, 0), lessOrEquals(pipeline().parameters.TestRowsPerCombo, 10)))))), '1', '0')} <> 1) THEN RAISE INVALID_CONTEXT; END IF; IF (@{if(and(greater(pipeline().parameters.FirstAttributeId, 0), or(equals(pipeline().parameters.LastAttributeId, 0), greaterOrEquals(pipeline().parameters.LastAttributeId, pipeline().parameters.FirstAttributeId))), '0', '1')} <> 0) THEN RAISE INVALID_RANGE; END IF; SELECT COUNT(*) INTO :V_METADATA_ROWS FROM AUDIT_DB.CONFIG.PIPELINE_METADATA WHERE PIPELINE_ID = 'D365_WRITEBACK' AND SOURCE_INSTANCE = 'SNOWFLAKE_DEV' AND ENTITY_ID = 'CAMPAIGN' AND API_BASE_URL = 'https://nasdatamig.crm11.dynamics.com/api/data/v9.2'; IF (V_METADATA_ROWS <> 1) THEN RAISE INVALID_METADATA; END IF; END; $$;",
+                                                                                                      "type":  "Expression"
+                                                                                                  }
+                                                                                     }
+                                                                                 ],
+                                                                     "scriptBlockExecutionTimeout":  "00:05:00"
+                                                                 }
+                                          },
+                                          {
+                                              "name":  "LKP_Requests",
+                                              "type":  "Lookup",
+                                              "dependsOn":  [
+                                                                {
+                                                                    "activity":  "SCR_ValidateIncremental",
+                                                                    "dependencyConditions":  [
+                                                                                                 "Succeeded"
+                                                                                             ]
+                                                                }
+                                                            ],
+                                              "policy":  {
+                                                             "timeout":  "0.00:10:00",
+                                                             "retry":  0,
+                                                             "secureInput":  true,
+                                                             "secureOutput":  true
+                                                         },
+                                              "typeProperties":  {
+                                                                     "source":  {
+                                                                                    "type":  "SnowflakeV2Source",
+                                                                                    "query":  {
+                                                                                                  "value":  "SELECT GOLDEN_RECORD_ID, SOURCE_ATTRIBUTE_ID, PAGE_URL, REQUEST_URL, REQUEST_BODY, REQUEST_MD5, COUNT(*) OVER () AS READY_REQUEST_COUNT FROM INTEGRATION_DB.DYNAMICS.VW_D365_FUNDRAISINGPAGE_FULL_REQUESTS_DEV WHERE SOURCE_ATTRIBUTE_ID \u003e= @{if(greater(pipeline().parameters.FirstAttributeId, 0), string(pipeline().parameters.FirstAttributeId), \u00271\u0027)} AND (@{if(equals(pipeline().parameters.LastAttributeId, 0), \u0027TRUE\u0027, \u0027FALSE\u0027)} OR SOURCE_ATTRIBUTE_ID \u003c= @{if(greater(pipeline().parameters.LastAttributeId, 0), string(pipeline().parameters.LastAttributeId), \u00271\u0027)}) QUALIFY ROW_NUMBER() OVER (ORDER BY SOURCE_KIND, SOURCE_ATTRIBUTE_ID) \u003c= @{if(equals(pipeline().parameters.TestRowsPerCombo, 0), \u00272147483647\u0027, if(and(greater(pipeline().parameters.TestRowsPerCombo, 0), lessOrEquals(pipeline().parameters.TestRowsPerCombo, 10)), string(pipeline().parameters.TestRowsPerCombo), \u00271\u0027))}",
+                                                                                                  "type":  "Expression"
+                                                                                              },
+                                                                                    "exportSettings":  {
+                                                                                                           "type":  "SnowflakeExportCopyCommand"
+                                                                                                       },
+                                                                                    "treatDecimalAsString":  true
+                                                                                },
+                                                                     "dataset":  {
+                                                                                     "referenceName":  "DS_Snowflake_Metadata",
+                                                                                     "type":  "DatasetReference"
+                                                                                 },
+                                                                     "firstRowOnly":  false
+                                                                 }
+                                          },
+                                          {
+                                              "name":  "SCR_ValidateRequests",
+                                              "type":  "Script",
+                                              "dependsOn":  [
+                                                                {
+                                                                    "activity":  "LKP_Requests",
+                                                                    "dependencyConditions":  [
+                                                                                                 "Succeeded"
+                                                                                             ]
+                                                                }
+                                                            ],
+                                              "policy":  {
+                                                             "timeout":  "0.00:05:00",
+                                                             "retry":  0,
+                                                             "secureInput":  true,
+                                                             "secureOutput":  true
+                                                         },
+                                              "linkedServiceName":  {
+                                                                        "referenceName":  "LS_Snowflake",
+                                                                        "type":  "LinkedServiceReference"
+                                                                    },
+                                              "typeProperties":  {
+                                                                     "scripts":  [
+                                                                                     {
+                                                                                         "type":  "NonQuery",
+                                                                                         "text":  {
+                                                                                                      "value":  "EXECUTE IMMEDIATE $$ DECLARE CREATE_DISABLED EXCEPTION (-20001, \u0027Fundraising Page DEV create gate is off.\u0027); INVALID_CONTEXT EXCEPTION (-20002, \u0027Fundraising Page pipeline ID, source instance, entity, run ID or batch size is invalid.\u0027); INVALID_RANGE EXCEPTION (-20003, \u0027Fundraising Page attribute ID range is invalid.\u0027); INCOMPLETE_LOOKUP EXCEPTION (-20004, \u0027Fundraising Page request lookup is incomplete.\u0027); BEGIN IF (@{if(equals(pipeline().parameters.AllowDevCreate, true), \u00271\u0027, \u00270\u0027)} \u003c\u003e 1) THEN RAISE CREATE_DISABLED; END IF; IF (@{if(and(equals(pipeline().parameters.PipelineId, \u0027D365_FUNDRAISINGPAGE_INCREMENTAL_DEV\u0027), and(equals(pipeline().parameters.SourceInstance, \u0027SNOWFLAKE_DEV\u0027), and(equals(pipeline().parameters.EntityId, \u0027FUNDRAISINGPAGE\u0027), and(not(empty(pipeline().RunId)), and(greaterOrEquals(pipeline().parameters.TestRowsPerCombo, 0), lessOrEquals(pipeline().parameters.TestRowsPerCombo, 10)))))), \u00271\u0027, \u00270\u0027)} \u003c\u003e 1) THEN RAISE INVALID_CONTEXT; END IF; IF (@{if(and(greater(pipeline().parameters.FirstAttributeId, 0), or(equals(pipeline().parameters.LastAttributeId, 0), greaterOrEquals(pipeline().parameters.LastAttributeId, pipeline().parameters.FirstAttributeId))), \u00270\u0027, \u00271\u0027)} \u003c\u003e 0) THEN RAISE INVALID_RANGE; END IF; IF (@{length(activity(\u0027LKP_Requests\u0027).output.value)} \u003c\u003e LEAST(@{if(empty(activity(\u0027LKP_Requests\u0027).output.value), \u00270\u0027, string(first(activity(\u0027LKP_Requests\u0027).output.value).READY_REQUEST_COUNT))}, @{if(equals(pipeline().parameters.TestRowsPerCombo, 0), \u00272147483647\u0027, string(pipeline().parameters.TestRowsPerCombo))})) THEN RAISE INCOMPLETE_LOOKUP; END IF; END; $$;",
+                                                                                                      "type":  "Expression"
+                                                                                                  }
+                                                                                     }
+                                                                                 ],
+                                                                     "scriptBlockExecutionTimeout":  "00:05:00"
+                                                                 }
+                                          },
+                                          {
+                                              "name":  "FE_Requests",
+                                              "type":  "ForEach",
+                                              "dependsOn":  [
+                                                                {
+                                                                    "activity":  "SCR_ValidateRequests",
+                                                                    "dependencyConditions":  [
+                                                                                                 "Succeeded"
+                                                                                             ]
+                                                                }
+                                                            ],
+                                              "typeProperties":  {
+                                                                     "items":  {
+                                                                                   "value":  "@activity(\u0027LKP_Requests\u0027).output.value",
+                                                                                   "type":  "Expression"
+                                                                               },
+                                                                     "isSequential":  true,
+                                                                     "activities":  [
+                                                                                        {
+                                                                                            "name":  "WEB_DuplicateCheck",
+                                                                                            "type":  "WebActivity",
+                                                                                            "dependsOn":  [
+
+                                                                                                          ],
+                                                                                            "policy":  {
+                                                                                                           "timeout":  "0.00:02:00",
+                                                                                                           "retry":  0,
+                                                                                                           "secureInput":  true,
+                                                                                                           "secureOutput":  true
+                                                                                                       },
+                                                                                            "typeProperties":  {
+                                                                                                                   "method":  "GET",
+                                                                                                                   "headers":  {
+                                                                                                                                   "Accept":  "application/json",
+                                                                                                                                   "OData-MaxVersion":  "4.0",
+                                                                                                                                   "OData-Version":  "4.0"
+                                                                                                                               },
+                                                                                                                   "url":  {
+                                                                                                                               "value":  "@concat(item().REQUEST_URL, \u0027?$select=mhnas_fundraisingpageid\u0026$top=1\u0026$filter=\u0027, uriComponent(concat(\u0027mhnas_link eq \u0027\u0027\u0027, replace(item().PAGE_URL, \u0027\u0027\u0027\u0027, \u0027\u0027\u0027\u0027\u0027\u0027), \u0027\u0027\u0027\u0027)))",
+                                                                                                                               "type":  "Expression"
+                                                                                                                           },
+                                                                                                                   "authentication":  {
+                                                                                                                                          "resource":  "https://nasdatamig.crm11.dynamics.com",
+                                                                                                                                          "credential":  {
+                                                                                                                                                             "referenceName":  "cred-mi-prod-df",
+                                                                                                                                                             "type":  "CredentialReference"
+                                                                                                                                                         }
+                                                                                                                                      }
+                                                                                                               }
+                                                                                        },
+                                                                                        {
+                                                                                            "name":  "SCR_ValidateDuplicateCheck",
+                                                                                            "type":  "Script",
+                                                                                            "dependsOn":  [
+                                                                                                              {
+                                                                                                                  "activity":  "WEB_DuplicateCheck",
+                                                                                                                  "dependencyConditions":  [
+                                                                                                                                               "Succeeded"
+                                                                                                                                           ]
+                                                                                                              }
+                                                                                                          ],
+                                                                                            "policy":  {
+                                                                                                           "timeout":  "0.00:05:00",
+                                                                                                           "retry":  0,
+                                                                                                           "secureInput":  true,
+                                                                                                           "secureOutput":  true
+                                                                                                       },
+                                                                                            "linkedServiceName":  {
+                                                                                                                      "referenceName":  "LS_Snowflake",
+                                                                                                                      "type":  "LinkedServiceReference"
+                                                                                                                  },
+                                                                                            "typeProperties":  {
+                                                                                                                   "scripts":  [
+                                                                                                                                   {
+                                                                                                                                       "type":  "NonQuery",
+                                                                                                                                       "text":  {
+                                                                                                                                                    "value":  "EXECUTE IMMEDIATE $$ DECLARE V_RESPONSE VARIANT DEFAULT TRY_PARSE_JSON(BASE64_DECODE_STRING(\u0027@{base64(string(activity(\u0027WEB_DuplicateCheck\u0027).output))}\u0027)); INCOMPLETE_CHECK EXCEPTION (-20001, \u0027Fundraising Page duplicate check returned an incomplete response.\u0027); BEGIN IF (COALESCE(TYPEOF(GET(V_RESPONSE, \u0027value\u0027)), \u0027MISSING\u0027) \u003c\u003e \u0027ARRAY\u0027 OR (ARRAY_SIZE(GET(V_RESPONSE, \u0027value\u0027)) = 0 AND GET(V_RESPONSE, \u0027@odata.nextLink\u0027) IS NOT NULL)) THEN RAISE INCOMPLETE_CHECK; END IF; END; $$;",
+                                                                                                                                                    "type":  "Expression"
+                                                                                                                                                }
+                                                                                                                                   }
+                                                                                                                               ],
+                                                                                                                   "scriptBlockExecutionTimeout":  "00:05:00"
+                                                                                                               }
+                                                                                        },
+                                                                                        {
+                                                                                            "name":  "IF_Duplicate",
+                                                                                            "type":  "IfCondition",
+                                                                                            "dependsOn":  [
+                                                                                                              {
+                                                                                                                  "activity":  "SCR_ValidateDuplicateCheck",
+                                                                                                                  "dependencyConditions":  [
+                                                                                                                                               "Succeeded"
+                                                                                                                                           ]
+                                                                                                              }
+                                                                                                          ],
+                                                                                            "typeProperties":  {
+                                                                                                                   "expression":  {
+                                                                                                                                      "value":  "@greater(length(activity(\u0027WEB_DuplicateCheck\u0027).output.value), 0)",
+                                                                                                                                      "type":  "Expression"
+                                                                                                                                  },
+                                                                                                                   "ifTrueActivities":  [
+                                                                                                                                            {
+                                                                                                                                                "name":  "SCR_HoldDuplicate",
+                                                                                                                                                "type":  "Script",
+                                                                                                                                                "dependsOn":  [
+
+                                                                                                                                                              ],
+                                                                                                                                                "policy":  {
+                                                                                                                                                               "timeout":  "0.00:05:00",
+                                                                                                                                                               "retry":  0,
+                                                                                                                                                               "secureInput":  true,
+                                                                                                                                                               "secureOutput":  true
+                                                                                                                                                           },
+                                                                                                                                                "linkedServiceName":  {
+                                                                                                                                                                          "referenceName":  "LS_Snowflake",
+                                                                                                                                                                          "type":  "LinkedServiceReference"
+                                                                                                                                                                      },
+                                                                                                                                                "typeProperties":  {
+                                                                                                                                                                       "scripts":  [
+                                                                                                                                                                                       {
+                                                                                                                                                                                           "type":  "NonQuery",
+                                                                                                                                                                                           "text":  {
+                                                                                                                                                                                                        "value":  "CALL MDM_DB.GOLD.SP_RESERVE_FUNDRAISINGPAGE_FULL_DEV(\u0027@{replace(item().GOLDEN_RECORD_ID, \u0027\u0027\u0027\u0027, \u0027\u0027\u0027\u0027\u0027\u0027)}\u0027, \u0027@{item().REQUEST_MD5}\u0027, \u0027@{replace(pipeline().RunId, \u0027\u0027\u0027\u0027, \u0027\u0027\u0027\u0027\u0027\u0027)}\u0027, \u0027HOLD_DUPLICATE\u0027);",
+                                                                                                                                                                                                        "type":  "Expression"
+                                                                                                                                                                                                    }
+                                                                                                                                                                                       }
+                                                                                                                                                                                   ],
+                                                                                                                                                                       "scriptBlockExecutionTimeout":  "00:05:00"
+                                                                                                                                                                   }
+                                                                                                                                            }
+                                                                                                                                        ],
+                                                                                                                   "ifFalseActivities":  [
+                                                                                                                                             {
+                                                                                                                                                 "name":  "SCR_Start",
+                                                                                                                                                 "type":  "Script",
+                                                                                                                                                 "dependsOn":  [
+
+                                                                                                                                                               ],
+                                                                                                                                                 "policy":  {
+                                                                                                                                                                "timeout":  "0.00:05:00",
+                                                                                                                                                                "retry":  0,
+                                                                                                                                                                "secureInput":  true,
+                                                                                                                                                                "secureOutput":  true
+                                                                                                                                                            },
+                                                                                                                                                 "linkedServiceName":  {
+                                                                                                                                                                           "referenceName":  "LS_Snowflake",
+                                                                                                                                                                           "type":  "LinkedServiceReference"
+                                                                                                                                                                       },
+                                                                                                                                                 "typeProperties":  {
+                                                                                                                                                                        "scripts":  [
+                                                                                                                                                                                        {
+                                                                                                                                                                                            "type":  "NonQuery",
+                                                                                                                                                                                            "text":  {
+                                                                                                                                                                                                         "value":  "CALL MDM_DB.GOLD.SP_RESERVE_FUNDRAISINGPAGE_FULL_DEV(\u0027@{replace(item().GOLDEN_RECORD_ID, \u0027\u0027\u0027\u0027, \u0027\u0027\u0027\u0027\u0027\u0027)}\u0027, \u0027@{item().REQUEST_MD5}\u0027, \u0027@{replace(pipeline().RunId, \u0027\u0027\u0027\u0027, \u0027\u0027\u0027\u0027\u0027\u0027)}\u0027, \u0027STARTED\u0027);",
+                                                                                                                                                                                                         "type":  "Expression"
+                                                                                                                                                                                                     }
+                                                                                                                                                                                        }
+                                                                                                                                                                                    ],
+                                                                                                                                                                        "scriptBlockExecutionTimeout":  "00:05:00"
+                                                                                                                                                                    }
+                                                                                                                                             },
+                                                                                                                                             {
+                                                                                                                                                 "name":  "WEB_Post",
+                                                                                                                                                 "type":  "WebActivity",
+                                                                                                                                                 "dependsOn":  [
+                                                                                                                                                                   {
+                                                                                                                                                                       "activity":  "SCR_Start",
+                                                                                                                                                                       "dependencyConditions":  [
+                                                                                                                                                                                                    "Succeeded"
+                                                                                                                                                                                                ]
+                                                                                                                                                                   }
+                                                                                                                                                               ],
+                                                                                                                                                 "policy":  {
+                                                                                                                                                                "timeout":  "0.00:02:00",
+                                                                                                                                                                "retry":  0,
+                                                                                                                                                                "secureInput":  true,
+                                                                                                                                                                "secureOutput":  true
+                                                                                                                                                            },
+                                                                                                                                                 "typeProperties":  {
+                                                                                                                                                                        "method":  "POST",
+                                                                                                                                                                        "headers":  {
+                                                                                                                                                                                        "Accept":  "application/json",
+                                                                                                                                                                                        "Content-Type":  "application/json",
+                                                                                                                                                                                        "OData-MaxVersion":  "4.0",
+                                                                                                                                                                                        "OData-Version":  "4.0",
+                                                                                                                                                                                        "Prefer":  "return=representation"
+                                                                                                                                                                                    },
+                                                                                                                                                                        "url":  {
+                                                                                                                                                                                    "value":  "@concat(item().REQUEST_URL, \u0027?$select=mhnas_fundraisingpageid\u0027)",
+                                                                                                                                                                                    "type":  "Expression"
+                                                                                                                                                                                },
+                                                                                                                                                                        "body":  {
+                                                                                                                                                                                     "value":  "@item().REQUEST_BODY",
+                                                                                                                                                                                     "type":  "Expression"
+                                                                                                                                                                                 },
+                                                                                                                                                                        "authentication":  {
+                                                                                                                                                                                               "resource":  "https://nasdatamig.crm11.dynamics.com",
+                                                                                                                                                                                               "credential":  {
+                                                                                                                                                                                                                  "referenceName":  "cred-mi-prod-df",
+                                                                                                                                                                                                                  "type":  "CredentialReference"
+                                                                                                                                                                                                              }
+                                                                                                                                                                                           }
+                                                                                                                                                                    }
+                                                                                                                                             },
+                                                                                                                                             {
+                                                                                                                                                 "name":  "SCR_Capture",
+                                                                                                                                                 "type":  "Script",
+                                                                                                                                                 "dependsOn":  [
+                                                                                                                                                                   {
+                                                                                                                                                                       "activity":  "WEB_Post",
+                                                                                                                                                                       "dependencyConditions":  [
+                                                                                                                                                                                                    "Succeeded"
+                                                                                                                                                                                                ]
+                                                                                                                                                                   }
+                                                                                                                                                               ],
+                                                                                                                                                 "policy":  {
+                                                                                                                                                                "timeout":  "0.00:05:00",
+                                                                                                                                                                "retry":  0,
+                                                                                                                                                                "secureInput":  true,
+                                                                                                                                                                "secureOutput":  true
+                                                                                                                                                            },
+                                                                                                                                                 "linkedServiceName":  {
+                                                                                                                                                                           "referenceName":  "LS_Snowflake",
+                                                                                                                                                                           "type":  "LinkedServiceReference"
+                                                                                                                                                                       },
+                                                                                                                                                 "typeProperties":  {
+                                                                                                                                                                        "scripts":  [
+                                                                                                                                                                                        {
+                                                                                                                                                                                            "type":  "NonQuery",
+                                                                                                                                                                                            "text":  {
+                                                                                                                                                                                                         "value":  "CALL MDM_DB.GOLD.SP_CAPTURE_FUNDRAISINGPAGE_FULL_DEV(\u0027@{replace(item().GOLDEN_RECORD_ID, \u0027\u0027\u0027\u0027, \u0027\u0027\u0027\u0027\u0027\u0027)}\u0027, \u0027@{replace(string(activity(\u0027WEB_Post\u0027).output.mhnas_fundraisingpageid), \u0027\u0027\u0027\u0027, \u0027\u0027\u0027\u0027\u0027\u0027)}\u0027, \u0027@{replace(pipeline().RunId, \u0027\u0027\u0027\u0027, \u0027\u0027\u0027\u0027\u0027\u0027)}\u0027);",
+                                                                                                                                                                                                         "type":  "Expression"
+                                                                                                                                                                                                     }
+                                                                                                                                                                                        }
+                                                                                                                                                                                    ],
+                                                                                                                                                                        "scriptBlockExecutionTimeout":  "00:05:00"
+                                                                                                                                                                    }
+                                                                                                                                             },
+                                                                                                                                             {
+                                                                                                                                                 "name":  "SCR_LogPostFailure",
+                                                                                                                                                 "type":  "Script",
+                                                                                                                                                 "dependsOn":  [
+                                                                                                                                                                   {
+                                                                                                                                                                       "activity":  "WEB_Post",
+                                                                                                                                                                       "dependencyConditions":  [
+                                                                                                                                                                                                    "Failed"
+                                                                                                                                                                                                ]
+                                                                                                                                                                   }
+                                                                                                                                                               ],
+                                                                                                                                                 "policy":  {
+                                                                                                                                                                "timeout":  "0.00:05:00",
+                                                                                                                                                                "retry":  0,
+                                                                                                                                                                "secureInput":  true,
+                                                                                                                                                                "secureOutput":  true
+                                                                                                                                                            },
+                                                                                                                                                 "linkedServiceName":  {
+                                                                                                                                                                           "referenceName":  "LS_Snowflake",
+                                                                                                                                                                           "type":  "LinkedServiceReference"
+                                                                                                                                                                       },
+                                                                                                                                                 "typeProperties":  {
+                                                                                                                                                                        "scripts":  [
+                                                                                                                                                                                        {
+                                                                                                                                                                                            "type":  "NonQuery",
+                                                                                                                                                                                            "text":  {
+                                                                                                                                                                                                         "value":  "CALL MDM_DB.GOLD.SP_LOG_FUNDRAISINGPAGE_FULL_DEV(\u0027@{replace(item().GOLDEN_RECORD_ID, \u0027\u0027\u0027\u0027, \u0027\u0027\u0027\u0027\u0027\u0027)}\u0027, \u0027@{replace(pipeline().RunId, \u0027\u0027\u0027\u0027, \u0027\u0027\u0027\u0027\u0027\u0027)}\u0027, NULL, \u0027CREATE_UNCERTAIN\u0027, \u0027Fundraising Page create failed or is uncertain; reconcile before retrying.\u0027);",
+                                                                                                                                                                                                         "type":  "Expression"
+                                                                                                                                                                                                     }
+                                                                                                                                                                                        }
+                                                                                                                                                                                    ],
+                                                                                                                                                                        "scriptBlockExecutionTimeout":  "00:05:00"
+                                                                                                                                                                    }
+                                                                                                                                             },
+                                                                                                                                             {
+                                                                                                                                                 "name":  "FAIL_Post",
+                                                                                                                                                 "type":  "Fail",
+                                                                                                                                                 "dependsOn":  [
+                                                                                                                                                                   {
+                                                                                                                                                                       "activity":  "SCR_LogPostFailure",
+                                                                                                                                                                       "dependencyConditions":  [
+                                                                                                                                                                                                    "Completed"
+                                                                                                                                                                                                ]
+                                                                                                                                                                   }
+                                                                                                                                                               ],
+                                                                                                                                                 "typeProperties":  {
+                                                                                                                                                                        "message":  "Fundraising Page create failed or is uncertain; reconcile before retrying.",
+                                                                                                                                                                        "errorCode":  "CREATE_UNCERTAIN"
+                                                                                                                                                                    }
+                                                                                                                                             },
+                                                                                                                                             {
+                                                                                                                                                 "name":  "SCR_LogCaptureFailure",
+                                                                                                                                                 "type":  "Script",
+                                                                                                                                                 "dependsOn":  [
+                                                                                                                                                                   {
+                                                                                                                                                                       "activity":  "SCR_Capture",
+                                                                                                                                                                       "dependencyConditions":  [
+                                                                                                                                                                                                    "Failed"
+                                                                                                                                                                                                ]
+                                                                                                                                                                   }
+                                                                                                                                                               ],
+                                                                                                                                                 "policy":  {
+                                                                                                                                                                "timeout":  "0.00:05:00",
+                                                                                                                                                                "retry":  0,
+                                                                                                                                                                "secureInput":  true,
+                                                                                                                                                                "secureOutput":  true
+                                                                                                                                                            },
+                                                                                                                                                 "linkedServiceName":  {
+                                                                                                                                                                           "referenceName":  "LS_Snowflake",
+                                                                                                                                                                           "type":  "LinkedServiceReference"
+                                                                                                                                                                       },
+                                                                                                                                                 "typeProperties":  {
+                                                                                                                                                                        "scripts":  [
+                                                                                                                                                                                        {
+                                                                                                                                                                                            "type":  "NonQuery",
+                                                                                                                                                                                            "text":  {
+                                                                                                                                                                                                         "value":  "CALL MDM_DB.GOLD.SP_LOG_FUNDRAISINGPAGE_FULL_DEV(\u0027@{replace(item().GOLDEN_RECORD_ID, \u0027\u0027\u0027\u0027, \u0027\u0027\u0027\u0027\u0027\u0027)}\u0027, \u0027@{replace(pipeline().RunId, \u0027\u0027\u0027\u0027, \u0027\u0027\u0027\u0027\u0027\u0027)}\u0027, NULL, \u0027XREF_CAPTURE_FAILED\u0027, \u0027Fundraising Page create succeeded but capture failed; reconcile before retrying.\u0027);",
+                                                                                                                                                                                                         "type":  "Expression"
+                                                                                                                                                                                                     }
+                                                                                                                                                                                        }
+                                                                                                                                                                                    ],
+                                                                                                                                                                        "scriptBlockExecutionTimeout":  "00:05:00"
+                                                                                                                                                                    }
+                                                                                                                                             },
+                                                                                                                                             {
+                                                                                                                                                 "name":  "FAIL_CreateCapture",
+                                                                                                                                                 "type":  "Fail",
+                                                                                                                                                 "dependsOn":  [
+                                                                                                                                                                   {
+                                                                                                                                                                       "activity":  "SCR_LogCaptureFailure",
+                                                                                                                                                                       "dependencyConditions":  [
+                                                                                                                                                                                                    "Completed"
+                                                                                                                                                                                                ]
+                                                                                                                                                                   }
+                                                                                                                                                               ],
+                                                                                                                                                 "typeProperties":  {
+                                                                                                                                                                        "message":  "Fundraising Page was created but ID capture failed; reconcile before retrying.",
+                                                                                                                                                                        "errorCode":  "XREF_CAPTURE_FAILED"
+                                                                                                                                                                    }
+                                                                                                                                             },
+                                                                                                                                             {
+                                                                                                                                                 "name":  "SET_NextCreated",
+                                                                                                                                                 "type":  "SetVariable",
+                                                                                                                                                 "dependsOn":  [
+                                                                                                                                                                   {
+                                                                                                                                                                       "activity":  "SCR_Capture",
+                                                                                                                                                                       "dependencyConditions":  [
+                                                                                                                                                                                                    "Succeeded"
+                                                                                                                                                                                                ]
+                                                                                                                                                                   }
+                                                                                                                                                               ],
+                                                                                                                                                 "typeProperties":  {
+                                                                                                                                                                        "variableName":  "NextCreated",
+                                                                                                                                                                        "value":  {
+                                                                                                                                                                                      "value":  "@string(add(int(variables(\u0027Created\u0027)), 1))",
+                                                                                                                                                                                      "type":  "Expression"
+                                                                                                                                                                                  }
+                                                                                                                                                                    }
+                                                                                                                                             },
+                                                                                                                                             {
+                                                                                                                                                 "name":  "SET_Created",
+                                                                                                                                                 "type":  "SetVariable",
+                                                                                                                                                 "dependsOn":  [
+                                                                                                                                                                   {
+                                                                                                                                                                       "activity":  "SET_NextCreated",
+                                                                                                                                                                       "dependencyConditions":  [
+                                                                                                                                                                                                    "Succeeded"
+                                                                                                                                                                                                ]
+                                                                                                                                                                   }
+                                                                                                                                                               ],
+                                                                                                                                                 "typeProperties":  {
+                                                                                                                                                                        "variableName":  "Created",
+                                                                                                                                                                        "value":  {
+                                                                                                                                                                                      "value":  "@variables(\u0027NextCreated\u0027)",
+                                                                                                                                                                                      "type":  "Expression"
+                                                                                                                                                                                  }
+                                                                                                                                                                    }
+                                                                                                                                             }
+                                                                                                                                         ]
+                                                                                                               }
+                                                                                        }
+                                                                                    ]
+                                                                 }
+                                          },
+                                          {
+                                              "name":  "LKP_Updates",
+                                              "type":  "Lookup",
+                                              "dependsOn":  [
+                                                                {
+                                                                    "activity":  "FE_Requests",
+                                                                    "dependencyConditions":  [
+                                                                                                 "Succeeded"
+                                                                                             ]
+                                                                }
+                                                            ],
+                                              "policy":  {
+                                                             "timeout":  "0.00:10:00",
+                                                             "retry":  0,
+                                                             "secureInput":  true,
+                                                             "secureOutput":  true
+                                                         },
+                                              "typeProperties":  {
+                                                                     "source":  {
+                                                                                    "type":  "SnowflakeV2Source",
+                                                                                    "query":  {
+                                                                                                  "value":  "SELECT GOLDEN_RECORD_ID, SOURCE_ATTRIBUTE_ID, PAGE_URL, D365_GUID, ENTITY_SET_URL, REQUEST_URL, REQUEST_BODY, REQUEST_MD5, COUNT(*) OVER () AS READY_REQUEST_COUNT FROM INTEGRATION_DB.DYNAMICS.VW_D365_FUNDRAISINGPAGE_UPDATE_REQUESTS_DEV WHERE SOURCE_ATTRIBUTE_ID \u003e= @{if(greater(pipeline().parameters.FirstAttributeId, 0), string(pipeline().parameters.FirstAttributeId), \u00271\u0027)} AND (@{if(equals(pipeline().parameters.LastAttributeId, 0), \u0027TRUE\u0027, \u0027FALSE\u0027)} OR SOURCE_ATTRIBUTE_ID \u003c= @{if(greater(pipeline().parameters.LastAttributeId, 0), string(pipeline().parameters.LastAttributeId), \u00271\u0027)}) QUALIFY ROW_NUMBER() OVER (ORDER BY SOURCE_KIND, SOURCE_ATTRIBUTE_ID) \u003c= @{if(equals(pipeline().parameters.TestRowsPerCombo, 0), \u00272147483647\u0027, string(sub(pipeline().parameters.TestRowsPerCombo, length(activity(\u0027LKP_Requests\u0027).output.value))))}",
+                                                                                                  "type":  "Expression"
+                                                                                              },
+                                                                                    "exportSettings":  {
+                                                                                                           "type":  "SnowflakeExportCopyCommand"
+                                                                                                       },
+                                                                                    "treatDecimalAsString":  true
+                                                                                },
+                                                                     "dataset":  {
+                                                                                     "referenceName":  "DS_Snowflake_Metadata",
+                                                                                     "type":  "DatasetReference"
+                                                                                 },
+                                                                     "firstRowOnly":  false
+                                                                 }
+                                          },
+                                          {
+                                              "name":  "SCR_ValidateUpdates",
+                                              "type":  "Script",
+                                              "dependsOn":  [
+                                                                {
+                                                                    "activity":  "LKP_Updates",
+                                                                    "dependencyConditions":  [
+                                                                                                 "Succeeded"
+                                                                                             ]
+                                                                }
+                                                            ],
+                                              "policy":  {
+                                                             "timeout":  "0.00:05:00",
+                                                             "retry":  0,
+                                                             "secureInput":  true,
+                                                             "secureOutput":  true
+                                                         },
+                                              "linkedServiceName":  {
+                                                                        "referenceName":  "LS_Snowflake",
+                                                                        "type":  "LinkedServiceReference"
+                                                                    },
+                                              "typeProperties":  {
+                                                                     "scripts":  [
+                                                                                     {
+                                                                                         "type":  "NonQuery",
+                                                                                         "text":  {
+                                                                                                      "value":  "EXECUTE IMMEDIATE $$ DECLARE UPDATE_DISABLED EXCEPTION (-20001, \u0027Fundraising Page DEV update gate is off.\u0027); INVALID_CONTEXT EXCEPTION (-20002, \u0027Fundraising Page update context or selection is invalid.\u0027); INVALID_RANGE EXCEPTION (-20003, \u0027Fundraising Page attribute ID range is invalid.\u0027); INCOMPLETE_LOOKUP EXCEPTION (-20004, \u0027Fundraising Page update lookup is incomplete.\u0027); BEGIN IF (@{if(equals(pipeline().parameters.AllowDevUpdate, true), \u00271\u0027, \u00270\u0027)} \u003c\u003e 1) THEN RAISE UPDATE_DISABLED; END IF; IF (@{if(and(equals(pipeline().parameters.PipelineId, \u0027D365_FUNDRAISINGPAGE_INCREMENTAL_DEV\u0027), and(equals(pipeline().parameters.SourceInstance, \u0027SNOWFLAKE_DEV\u0027), and(equals(pipeline().parameters.EntityId, \u0027FUNDRAISINGPAGE\u0027), and(not(empty(pipeline().RunId)), and(greaterOrEquals(pipeline().parameters.TestRowsPerCombo, 0), lessOrEquals(pipeline().parameters.TestRowsPerCombo, 10)))))), \u00271\u0027, \u00270\u0027)} \u003c\u003e 1) THEN RAISE INVALID_CONTEXT; END IF; IF (@{if(and(greater(pipeline().parameters.FirstAttributeId, 0), or(equals(pipeline().parameters.LastAttributeId, 0), greaterOrEquals(pipeline().parameters.LastAttributeId, pipeline().parameters.FirstAttributeId))), \u00270\u0027, \u00271\u0027)} \u003c\u003e 0) THEN RAISE INVALID_RANGE; END IF; IF (@{length(activity(\u0027LKP_Updates\u0027).output.value)} \u003c\u003e LEAST(@{if(empty(activity(\u0027LKP_Updates\u0027).output.value), \u00270\u0027, string(first(activity(\u0027LKP_Updates\u0027).output.value).READY_REQUEST_COUNT))}, @{if(equals(pipeline().parameters.TestRowsPerCombo, 0), \u00272147483647\u0027, string(sub(pipeline().parameters.TestRowsPerCombo, length(activity(\u0027LKP_Requests\u0027).output.value))))})) THEN RAISE INCOMPLETE_LOOKUP; END IF; END; $$;",
+                                                                                                      "type":  "Expression"
+                                                                                                  }
+                                                                                     }
+                                                                                 ],
+                                                                     "scriptBlockExecutionTimeout":  "00:05:00"
+                                                                 }
+                                          },
+                                          {
+                                              "name":  "FE_Updates",
+                                              "type":  "ForEach",
+                                              "dependsOn":  [
+                                                                {
+                                                                    "activity":  "SCR_ValidateUpdates",
+                                                                    "dependencyConditions":  [
+                                                                                                 "Succeeded"
+                                                                                             ]
+                                                                }
+                                                            ],
+                                              "typeProperties":  {
+                                                                     "items":  {
+                                                                                   "value":  "@activity(\u0027LKP_Updates\u0027).output.value",
+                                                                                   "type":  "Expression"
+                                                                               },
+                                                                     "isSequential":  true,
+                                                                     "activities":  [
+                                                                                        {
+                                                                                            "name":  "WEB_UpdateDuplicateCheck",
+                                                                                            "type":  "WebActivity",
+                                                                                            "dependsOn":  [
+
+                                                                                                          ],
+                                                                                            "policy":  {
+                                                                                                           "timeout":  "0.00:02:00",
+                                                                                                           "retry":  0,
+                                                                                                           "secureInput":  true,
+                                                                                                           "secureOutput":  true
+                                                                                                       },
+                                                                                            "typeProperties":  {
+                                                                                                                   "method":  "GET",
+                                                                                                                   "headers":  {
+                                                                                                                                   "Accept":  "application/json",
+                                                                                                                                   "OData-MaxVersion":  "4.0",
+                                                                                                                                   "OData-Version":  "4.0"
+                                                                                                                               },
+                                                                                                                   "url":  {
+                                                                                                                               "value":  "@concat(item().ENTITY_SET_URL, \u0027?$select=mhnas_fundraisingpageid\u0026$top=1\u0026$filter=\u0027, uriComponent(concat(\u0027mhnas_link eq \u0027\u0027\u0027, replace(item().PAGE_URL, \u0027\u0027\u0027\u0027, \u0027\u0027\u0027\u0027\u0027\u0027), \u0027\u0027\u0027 and mhnas_fundraisingpageid ne \u0027, item().D365_GUID)))",
+                                                                                                                               "type":  "Expression"
+                                                                                                                           },
+                                                                                                                   "authentication":  {
+                                                                                                                                          "resource":  "https://nasdatamig.crm11.dynamics.com",
+                                                                                                                                          "credential":  {
+                                                                                                                                                             "referenceName":  "cred-mi-prod-df",
+                                                                                                                                                             "type":  "CredentialReference"
+                                                                                                                                                         }
+                                                                                                                                      }
+                                                                                                               }
+                                                                                        },
+                                                                                        {
+                                                                                            "name":  "SCR_ValidateUpdateDuplicateCheck",
+                                                                                            "type":  "Script",
+                                                                                            "dependsOn":  [
+                                                                                                              {
+                                                                                                                  "activity":  "WEB_UpdateDuplicateCheck",
+                                                                                                                  "dependencyConditions":  [
+                                                                                                                                               "Succeeded"
+                                                                                                                                           ]
+                                                                                                              }
+                                                                                                          ],
+                                                                                            "policy":  {
+                                                                                                           "timeout":  "0.00:05:00",
+                                                                                                           "retry":  0,
+                                                                                                           "secureInput":  true,
+                                                                                                           "secureOutput":  true
+                                                                                                       },
+                                                                                            "linkedServiceName":  {
+                                                                                                                      "referenceName":  "LS_Snowflake",
+                                                                                                                      "type":  "LinkedServiceReference"
+                                                                                                                  },
+                                                                                            "typeProperties":  {
+                                                                                                                   "scripts":  [
+                                                                                                                                   {
+                                                                                                                                       "type":  "NonQuery",
+                                                                                                                                       "text":  {
+                                                                                                                                                    "value":  "EXECUTE IMMEDIATE $$ DECLARE V_RESPONSE VARIANT DEFAULT TRY_PARSE_JSON(BASE64_DECODE_STRING(\u0027@{base64(string(activity(\u0027WEB_UpdateDuplicateCheck\u0027).output))}\u0027)); INCOMPLETE_CHECK EXCEPTION (-20001, \u0027Fundraising Page duplicate check returned an incomplete response.\u0027); BEGIN IF (COALESCE(TYPEOF(GET(V_RESPONSE, \u0027value\u0027)), \u0027MISSING\u0027) \u003c\u003e \u0027ARRAY\u0027 OR (ARRAY_SIZE(GET(V_RESPONSE, \u0027value\u0027)) = 0 AND GET(V_RESPONSE, \u0027@odata.nextLink\u0027) IS NOT NULL)) THEN RAISE INCOMPLETE_CHECK; END IF; END; $$;",
+                                                                                                                                                    "type":  "Expression"
+                                                                                                                                                }
+                                                                                                                                   }
+                                                                                                                               ],
+                                                                                                                   "scriptBlockExecutionTimeout":  "00:05:00"
+                                                                                                               }
+                                                                                        },
+                                                                                        {
+                                                                                            "name":  "IF_UpdateDuplicate",
+                                                                                            "type":  "IfCondition",
+                                                                                            "dependsOn":  [
+                                                                                                              {
+                                                                                                                  "activity":  "SCR_ValidateUpdateDuplicateCheck",
+                                                                                                                  "dependencyConditions":  [
+                                                                                                                                               "Succeeded"
+                                                                                                                                           ]
+                                                                                                              }
+                                                                                                          ],
+                                                                                            "typeProperties":  {
+                                                                                                                   "expression":  {
+                                                                                                                                      "value":  "@greater(length(activity(\u0027WEB_UpdateDuplicateCheck\u0027).output.value), 0)",
+                                                                                                                                      "type":  "Expression"
+                                                                                                                                  },
+                                                                                                                   "ifTrueActivities":  [
+                                                                                                                                            {
+                                                                                                                                                "name":  "SCR_HoldUpdateDuplicate",
+                                                                                                                                                "type":  "Script",
+                                                                                                                                                "dependsOn":  [
+
+                                                                                                                                                              ],
+                                                                                                                                                "policy":  {
+                                                                                                                                                               "timeout":  "0.00:05:00",
+                                                                                                                                                               "retry":  0,
+                                                                                                                                                               "secureInput":  true,
+                                                                                                                                                               "secureOutput":  true
+                                                                                                                                                           },
+                                                                                                                                                "linkedServiceName":  {
+                                                                                                                                                                          "referenceName":  "LS_Snowflake",
+                                                                                                                                                                          "type":  "LinkedServiceReference"
+                                                                                                                                                                      },
+                                                                                                                                                "typeProperties":  {
+                                                                                                                                                                       "scripts":  [
+                                                                                                                                                                                       {
+                                                                                                                                                                                           "type":  "NonQuery",
+                                                                                                                                                                                           "text":  {
+                                                                                                                                                                                                        "value":  "CALL MDM_DB.GOLD.SP_RESERVE_FUNDRAISINGPAGE_UPDATE_DEV(\u0027@{replace(item().GOLDEN_RECORD_ID, \u0027\u0027\u0027\u0027, \u0027\u0027\u0027\u0027\u0027\u0027)}\u0027, \u0027@{item().REQUEST_MD5}\u0027, \u0027@{replace(pipeline().RunId, \u0027\u0027\u0027\u0027, \u0027\u0027\u0027\u0027\u0027\u0027)}\u0027, \u0027HOLD_DUPLICATE\u0027);",
+                                                                                                                                                                                                        "type":  "Expression"
+                                                                                                                                                                                                    }
+                                                                                                                                                                                       }
+                                                                                                                                                                                   ],
+                                                                                                                                                                       "scriptBlockExecutionTimeout":  "00:05:00"
+                                                                                                                                                                   }
+                                                                                                                                            }
+                                                                                                                                        ],
+                                                                                                                   "ifFalseActivities":  [
+                                                                                                                                             {
+                                                                                                                                                 "name":  "SCR_StartUpdate",
+                                                                                                                                                 "type":  "Script",
+                                                                                                                                                 "dependsOn":  [
+
+                                                                                                                                                               ],
+                                                                                                                                                 "policy":  {
+                                                                                                                                                                "timeout":  "0.00:05:00",
+                                                                                                                                                                "retry":  0,
+                                                                                                                                                                "secureInput":  true,
+                                                                                                                                                                "secureOutput":  true
+                                                                                                                                                            },
+                                                                                                                                                 "linkedServiceName":  {
+                                                                                                                                                                           "referenceName":  "LS_Snowflake",
+                                                                                                                                                                           "type":  "LinkedServiceReference"
+                                                                                                                                                                       },
+                                                                                                                                                 "typeProperties":  {
+                                                                                                                                                                        "scripts":  [
+                                                                                                                                                                                        {
+                                                                                                                                                                                            "type":  "NonQuery",
+                                                                                                                                                                                            "text":  {
+                                                                                                                                                                                                         "value":  "CALL MDM_DB.GOLD.SP_RESERVE_FUNDRAISINGPAGE_UPDATE_DEV(\u0027@{replace(item().GOLDEN_RECORD_ID, \u0027\u0027\u0027\u0027, \u0027\u0027\u0027\u0027\u0027\u0027)}\u0027, \u0027@{item().REQUEST_MD5}\u0027, \u0027@{replace(pipeline().RunId, \u0027\u0027\u0027\u0027, \u0027\u0027\u0027\u0027\u0027\u0027)}\u0027, \u0027STARTED\u0027);",
+                                                                                                                                                                                                         "type":  "Expression"
+                                                                                                                                                                                                     }
+                                                                                                                                                                                        }
+                                                                                                                                                                                    ],
+                                                                                                                                                                        "scriptBlockExecutionTimeout":  "00:05:00"
+                                                                                                                                                                    }
+                                                                                                                                             },
+                                                                                                                                             {
+                                                                                                                                                 "name":  "WEB_Update",
+                                                                                                                                                 "type":  "WebActivity",
+                                                                                                                                                 "dependsOn":  [
+                                                                                                                                                                   {
+                                                                                                                                                                       "activity":  "SCR_StartUpdate",
+                                                                                                                                                                       "dependencyConditions":  [
+                                                                                                                                                                                                    "Succeeded"
+                                                                                                                                                                                                ]
+                                                                                                                                                                   }
+                                                                                                                                                               ],
+                                                                                                                                                 "policy":  {
+                                                                                                                                                                "timeout":  "0.00:02:00",
+                                                                                                                                                                "retry":  0,
+                                                                                                                                                                "secureInput":  true,
+                                                                                                                                                                "secureOutput":  true
+                                                                                                                                                            },
+                                                                                                                                                 "typeProperties":  {
+                                                                                                                                                                        "method":  "PATCH",
+                                                                                                                                                                        "headers":  {
+                                                                                                                                                                                        "Accept":  "application/json",
+                                                                                                                                                                                        "Content-Type":  "application/json",
+                                                                                                                                                                                        "OData-MaxVersion":  "4.0",
+                                                                                                                                                                                        "OData-Version":  "4.0",
+                                                                                                                                                                                        "Prefer":  "return=representation",
+                                                                                                                                                                                        "If-Match":  "*"
+                                                                                                                                                                                    },
+                                                                                                                                                                        "url":  {
+                                                                                                                                                                                    "value":  "@concat(item().REQUEST_URL, \u0027?$select=mhnas_fundraisingpageid\u0027)",
+                                                                                                                                                                                    "type":  "Expression"
+                                                                                                                                                                                },
+                                                                                                                                                                        "body":  {
+                                                                                                                                                                                     "value":  "@item().REQUEST_BODY",
+                                                                                                                                                                                     "type":  "Expression"
+                                                                                                                                                                                 },
+                                                                                                                                                                        "authentication":  {
+                                                                                                                                                                                               "resource":  "https://nasdatamig.crm11.dynamics.com",
+                                                                                                                                                                                               "credential":  {
+                                                                                                                                                                                                                  "referenceName":  "cred-mi-prod-df",
+                                                                                                                                                                                                                  "type":  "CredentialReference"
+                                                                                                                                                                                                              }
+                                                                                                                                                                                           }
+                                                                                                                                                                    }
+                                                                                                                                             },
+                                                                                                                                             {
+                                                                                                                                                 "name":  "SCR_CaptureUpdate",
+                                                                                                                                                 "type":  "Script",
+                                                                                                                                                 "dependsOn":  [
+                                                                                                                                                                   {
+                                                                                                                                                                       "activity":  "WEB_Update",
+                                                                                                                                                                       "dependencyConditions":  [
+                                                                                                                                                                                                    "Succeeded"
+                                                                                                                                                                                                ]
+                                                                                                                                                                   }
+                                                                                                                                                               ],
+                                                                                                                                                 "policy":  {
+                                                                                                                                                                "timeout":  "0.00:05:00",
+                                                                                                                                                                "retry":  0,
+                                                                                                                                                                "secureInput":  true,
+                                                                                                                                                                "secureOutput":  true
+                                                                                                                                                            },
+                                                                                                                                                 "linkedServiceName":  {
+                                                                                                                                                                           "referenceName":  "LS_Snowflake",
+                                                                                                                                                                           "type":  "LinkedServiceReference"
+                                                                                                                                                                       },
+                                                                                                                                                 "typeProperties":  {
+                                                                                                                                                                        "scripts":  [
+                                                                                                                                                                                        {
+                                                                                                                                                                                            "type":  "NonQuery",
+                                                                                                                                                                                            "text":  {
+                                                                                                                                                                                                         "value":  "CALL MDM_DB.GOLD.SP_CAPTURE_FUNDRAISINGPAGE_UPDATE_DEV(\u0027@{replace(item().GOLDEN_RECORD_ID, \u0027\u0027\u0027\u0027, \u0027\u0027\u0027\u0027\u0027\u0027)}\u0027, \u0027@{replace(string(activity(\u0027WEB_Update\u0027).output.mhnas_fundraisingpageid), \u0027\u0027\u0027\u0027, \u0027\u0027\u0027\u0027\u0027\u0027)}\u0027, \u0027@{replace(pipeline().RunId, \u0027\u0027\u0027\u0027, \u0027\u0027\u0027\u0027\u0027\u0027)}\u0027);",
+                                                                                                                                                                                                         "type":  "Expression"
+                                                                                                                                                                                                     }
+                                                                                                                                                                                        }
+                                                                                                                                                                                    ],
+                                                                                                                                                                        "scriptBlockExecutionTimeout":  "00:05:00"
+                                                                                                                                                                    }
+                                                                                                                                             },
+                                                                                                                                             {
+                                                                                                                                                 "name":  "SCR_HoldFailedUpdate",
+                                                                                                                                                 "type":  "Script",
+                                                                                                                                                 "dependsOn":  [
+                                                                                                                                                                   {
+                                                                                                                                                                       "activity":  "WEB_Update",
+                                                                                                                                                                       "dependencyConditions":  [
+                                                                                                                                                                                                    "Failed"
+                                                                                                                                                                                                ]
+                                                                                                                                                                   }
+                                                                                                                                                               ],
+                                                                                                                                                 "policy":  {
+                                                                                                                                                                "timeout":  "0.00:05:00",
+                                                                                                                                                                "retry":  0,
+                                                                                                                                                                "secureInput":  true,
+                                                                                                                                                                "secureOutput":  true
+                                                                                                                                                            },
+                                                                                                                                                 "linkedServiceName":  {
+                                                                                                                                                                           "referenceName":  "LS_Snowflake",
+                                                                                                                                                                           "type":  "LinkedServiceReference"
+                                                                                                                                                                       },
+                                                                                                                                                 "typeProperties":  {
+                                                                                                                                                                        "scripts":  [
+                                                                                                                                                                                        {
+                                                                                                                                                                                            "type":  "NonQuery",
+                                                                                                                                                                                            "text":  {
+                                                                                                                                                                                                         "value":  "CALL MDM_DB.GOLD.SP_HOLD_FUNDRAISINGPAGE_UPDATE_DEV(\u0027@{replace(item().GOLDEN_RECORD_ID, \u0027\u0027\u0027\u0027, \u0027\u0027\u0027\u0027\u0027\u0027)}\u0027, \u0027@{replace(pipeline().RunId, \u0027\u0027\u0027\u0027, \u0027\u0027\u0027\u0027\u0027\u0027)}\u0027);",
+                                                                                                                                                                                                         "type":  "Expression"
+                                                                                                                                                                                                     }
+                                                                                                                                                                                        }
+                                                                                                                                                                                    ],
+                                                                                                                                                                        "scriptBlockExecutionTimeout":  "00:05:00"
+                                                                                                                                                                    }
+                                                                                                                                             },
+                                                                                                                                             {
+                                                                                                                                                 "name":  "FAIL_Update",
+                                                                                                                                                 "type":  "Fail",
+                                                                                                                                                 "dependsOn":  [
+                                                                                                                                                                   {
+                                                                                                                                                                       "activity":  "SCR_HoldFailedUpdate",
+                                                                                                                                                                       "dependencyConditions":  [
+                                                                                                                                                                                                    "Completed"
+                                                                                                                                                                                                ]
+                                                                                                                                                                   }
+                                                                                                                                                               ],
+                                                                                                                                                 "typeProperties":  {
+                                                                                                                                                                        "message":  "Fundraising Page update failed or target is missing; reconcile before retrying.",
+                                                                                                                                                                        "errorCode":  "UPDATE_UNCERTAIN"
+                                                                                                                                                                    }
+                                                                                                                                             },
+                                                                                                                                             {
+                                                                                                                                                 "name":  "FAIL_UpdateCapture",
+                                                                                                                                                 "type":  "Fail",
+                                                                                                                                                 "dependsOn":  [
+                                                                                                                                                                   {
+                                                                                                                                                                       "activity":  "SCR_CaptureUpdate",
+                                                                                                                                                                       "dependencyConditions":  [
+                                                                                                                                                                                                    "Failed"
+                                                                                                                                                                                                ]
+                                                                                                                                                                   }
+                                                                                                                                                               ],
+                                                                                                                                                 "typeProperties":  {
+                                                                                                                                                                        "message":  "Fundraising Page update may have succeeded but capture failed; reconcile before retrying.",
+                                                                                                                                                                        "errorCode":  "UPDATE_CAPTURE_FAILED"
+                                                                                                                                                                    }
+                                                                                                                                             }
+                                                                                                                                         ]
+                                                                                                               }
+                                                                                        }
+                                                                                    ]
+                                                                 }
+                                          },
+                                          {
+                                              "name":  "SET_Return",
+                                              "type":  "SetVariable",
+                                              "dependsOn":  [
+                                                                {
+                                                                    "activity":  "FE_Updates",
+                                                                    "dependencyConditions":  [
+                                                                                                 "Succeeded"
+                                                                                             ]
+                                                                }
+                                                            ],
+                                              "typeProperties":  {
+                                                                     "variableName":  "pipelineReturnValue",
+                                                                     "value":  [
+                                                                                   {
+                                                                                       "key":  "createRequests",
+                                                                                       "value":  {
+                                                                                                     "type":  "Expression",
+                                                                                                     "content":  "@length(activity(\u0027LKP_Requests\u0027).output.value)"
+                                                                                                 }
+                                                                                   },
+                                                                                   {
+                                                                                       "key":  "updatesSelected",
+                                                                                       "value":  {
+                                                                                                     "type":  "Expression",
+                                                                                                     "content":  "@length(activity(\u0027LKP_Updates\u0027).output.value)"
+                                                                                                 }
+                                                                                   },
+                                                                                   {
+                                                                                       "key":  "rowsCreated",
+                                                                                       "value":  {
+                                                                                                     "type":  "Expression",
+                                                                                                     "content":  "@int(variables(\u0027Created\u0027))"
+                                                                                                 }
+                                                                                   }
+                                                                               ],
+                                                                     "setSystemVariable":  true
+                                                                 }
+                                          }
+                                      ],
+                       "parameters":  {
+                                          "PipelineId":  {
+                                                             "type":  "string"
+                                                         },
+                                          "SourceInstance":  {
+                                                                 "type":  "string"
+                                                             },
+                                          "EntityId":  {
+                                                           "type":  "string"
+                                                       },
+                                          "TestRowsPerCombo":  {
+                                                                   "type":  "int",
+                                                                   "defaultValue":  10
+                                                               },
+                                          "FirstAttributeId":  {
+                                                                   "type":  "int",
+                                                                   "defaultValue":  1
+                                                               },
+                                          "LastAttributeId":  {
+                                                                  "type":  "int",
+                                                                  "defaultValue":  0
+                                                              },
+                                          "AllowDevCreate":  {
+                                                                 "type":  "bool",
+                                                                 "defaultValue":  false
+                                                             },
+                                          "AllowDevUpdate":  {
+                                                                 "type":  "bool",
+                                                                 "defaultValue":  false
+                                                             }
+                                      },
+                       "variables":  {
+                                         "Created":  {
+                                                         "type":  "String",
+                                                         "defaultValue":  "0"
+                                                     },
+                                         "NextCreated":  {
+                                                             "type":  "String",
+                                                             "defaultValue":  "0"
+                                                         }
+                                     },
+                       "folder":  {
+                                      "name":  "Dynamics"
+                                  }
+                   }
+}

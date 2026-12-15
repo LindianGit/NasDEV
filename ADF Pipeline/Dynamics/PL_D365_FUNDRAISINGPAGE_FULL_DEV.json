@@ -1,0 +1,252 @@
+{
+  "name": "PL_D365_FUNDRAISINGPAGE_FULL_DEV",
+  "properties": {
+    "description": "Sequential DEV Fundraising Page creates. The create gate defaults off; use one writer.",
+    "concurrency": 1,
+    "activities": [
+      {
+        "name": "LKP_Requests",
+        "type": "Lookup",
+        "dependsOn": [],
+        "policy": { "timeout": "0.00:10:00", "retry": 0, "secureInput": true, "secureOutput": true },
+        "typeProperties": {
+          "source": {
+            "type": "SnowflakeV2Source",
+            "query": {
+              "value": "SELECT GOLDEN_RECORD_ID, SOURCE_ATTRIBUTE_ID, PAGE_URL, REQUEST_URL, REQUEST_BODY, REQUEST_MD5, COUNT(*) OVER () AS READY_REQUEST_COUNT FROM INTEGRATION_DB.DYNAMICS.VW_D365_FUNDRAISINGPAGE_FULL_REQUESTS_DEV WHERE SOURCE_ATTRIBUTE_ID >= @{if(greater(pipeline().parameters.FirstAttributeId, 0), string(pipeline().parameters.FirstAttributeId), '1')} AND (@{if(equals(pipeline().parameters.LastAttributeId, 0), 'TRUE', 'FALSE')} OR SOURCE_ATTRIBUTE_ID <= @{if(greater(pipeline().parameters.LastAttributeId, 0), string(pipeline().parameters.LastAttributeId), '1')}) QUALIFY ROW_NUMBER() OVER (ORDER BY SOURCE_KIND, SOURCE_ATTRIBUTE_ID) <= @{if(equals(pipeline().parameters.TestRowsPerCombo, 0), '2147483647', if(and(greater(pipeline().parameters.TestRowsPerCombo, 0), lessOrEquals(pipeline().parameters.TestRowsPerCombo, 10)), string(pipeline().parameters.TestRowsPerCombo), '1'))}",
+              "type": "Expression"
+            },
+            "exportSettings": { "type": "SnowflakeExportCopyCommand" },
+            "treatDecimalAsString": true
+          },
+          "dataset": { "referenceName": "DS_Snowflake_Metadata", "type": "DatasetReference" },
+          "firstRowOnly": false
+        }
+      },
+      {
+        "name": "SCR_ValidateRequests",
+        "type": "Script",
+        "dependsOn": [{ "activity": "LKP_Requests", "dependencyConditions": ["Succeeded"] }],
+        "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+        "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+        "typeProperties": {
+          "scripts": [{
+            "type": "NonQuery",
+            "text": {
+              "value": "EXECUTE IMMEDIATE $$ DECLARE CREATE_DISABLED EXCEPTION (-20001, 'Fundraising Page DEV create gate is off.'); INVALID_CONTEXT EXCEPTION (-20002, 'Fundraising Page pipeline ID, source instance, entity, run ID or batch size is invalid.'); INVALID_RANGE EXCEPTION (-20003, 'Fundraising Page attribute ID range is invalid.'); INCOMPLETE_LOOKUP EXCEPTION (-20004, 'Fundraising Page request lookup is empty or incomplete.'); BEGIN IF (@{if(equals(pipeline().parameters.AllowDevCreate, true), '1', '0')} <> 1) THEN RAISE CREATE_DISABLED; END IF; IF (@{if(and(equals(pipeline().parameters.PipelineId, 'D365_FUNDRAISINGPAGE_FULL_DEV'), and(equals(pipeline().parameters.SourceInstance, 'SNOWFLAKE_DEV'), and(equals(pipeline().parameters.EntityId, 'FUNDRAISINGPAGE'), and(not(empty(pipeline().RunId)), and(greaterOrEquals(pipeline().parameters.TestRowsPerCombo, 0), lessOrEquals(pipeline().parameters.TestRowsPerCombo, 10)))))), '1', '0')} <> 1) THEN RAISE INVALID_CONTEXT; END IF; IF (@{if(and(greater(pipeline().parameters.FirstAttributeId, 0), or(equals(pipeline().parameters.LastAttributeId, 0), greaterOrEquals(pipeline().parameters.LastAttributeId, pipeline().parameters.FirstAttributeId))), '0', '1')} <> 0) THEN RAISE INVALID_RANGE; END IF; IF (@{length(activity('LKP_Requests').output.value)} = 0 OR @{length(activity('LKP_Requests').output.value)} <> LEAST(@{if(empty(activity('LKP_Requests').output.value), '0', string(first(activity('LKP_Requests').output.value).READY_REQUEST_COUNT))}, @{if(equals(pipeline().parameters.TestRowsPerCombo, 0), '2147483647', string(pipeline().parameters.TestRowsPerCombo))})) THEN RAISE INCOMPLETE_LOOKUP; END IF; END; $$;",
+              "type": "Expression"
+            }
+          }],
+          "scriptBlockExecutionTimeout": "00:05:00"
+        }
+      },
+      {
+        "name": "FE_Requests",
+        "type": "ForEach",
+        "dependsOn": [{ "activity": "SCR_ValidateRequests", "dependencyConditions": ["Succeeded"] }],
+        "typeProperties": {
+          "items": { "value": "@activity('LKP_Requests').output.value", "type": "Expression" },
+          "isSequential": true,
+          "activities": [
+            {
+              "name": "WEB_DuplicateCheck",
+              "type": "WebActivity",
+              "dependsOn": [],
+              "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+              "typeProperties": {
+                "method": "GET",
+                "headers": { "Accept": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0" },
+                "url": {
+                  "value": "@concat(item().REQUEST_URL, '?$select=mhnas_fundraisingpageid&$top=1&$filter=', uriComponent(concat('mhnas_link eq ''', replace(item().PAGE_URL, '''', ''''''), '''')))",
+                  "type": "Expression"
+                },
+                "authentication": {
+                  "resource": "https://nasdatamig.crm11.dynamics.com",
+                  "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" }
+                }
+              }
+            },
+            {
+              "name": "SCR_ValidateDuplicateCheck",
+              "type": "Script",
+              "dependsOn": [{ "activity": "WEB_DuplicateCheck", "dependencyConditions": ["Succeeded"] }],
+              "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+              "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+              "typeProperties": {
+                "scripts": [{
+                  "type": "NonQuery",
+                  "text": {
+                    "value": "EXECUTE IMMEDIATE $$ DECLARE V_RESPONSE VARIANT DEFAULT TRY_PARSE_JSON(BASE64_DECODE_STRING('@{base64(string(activity('WEB_DuplicateCheck').output))}')); INCOMPLETE_CHECK EXCEPTION (-20001, 'Fundraising Page duplicate check returned an incomplete response.'); BEGIN IF (COALESCE(TYPEOF(GET(V_RESPONSE, 'value')), 'MISSING') <> 'ARRAY' OR (ARRAY_SIZE(GET(V_RESPONSE, 'value')) = 0 AND GET(V_RESPONSE, '@odata.nextLink') IS NOT NULL)) THEN RAISE INCOMPLETE_CHECK; END IF; END; $$;",
+                    "type": "Expression"
+                  }
+                }],
+                "scriptBlockExecutionTimeout": "00:05:00"
+              }
+            },
+            {
+              "name": "IF_Duplicate",
+              "type": "IfCondition",
+              "dependsOn": [{ "activity": "SCR_ValidateDuplicateCheck", "dependencyConditions": ["Succeeded"] }],
+              "typeProperties": {
+                "expression": { "value": "@greater(length(activity('WEB_DuplicateCheck').output.value), 0)", "type": "Expression" },
+                "ifTrueActivities": [
+                  {
+                    "name": "SCR_HoldDuplicate",
+                    "type": "Script",
+                    "dependsOn": [],
+                    "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                    "typeProperties": {
+                      "scripts": [{
+                        "type": "NonQuery",
+                        "text": {
+                          "value": "CALL MDM_DB.GOLD.SP_RESERVE_FUNDRAISINGPAGE_FULL_DEV('@{replace(item().GOLDEN_RECORD_ID, '''', '''''')}', '@{item().REQUEST_MD5}', '@{replace(pipeline().RunId, '''', '''''')}', 'HOLD_DUPLICATE');",
+                          "type": "Expression"
+                        }
+                      }],
+                      "scriptBlockExecutionTimeout": "00:05:00"
+                    }
+                  }
+                ],
+                "ifFalseActivities": [
+                  {
+                    "name": "SCR_Start",
+                    "type": "Script",
+                    "dependsOn": [],
+                    "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                    "typeProperties": {
+                      "scripts": [{
+                        "type": "NonQuery",
+                        "text": {
+                          "value": "CALL MDM_DB.GOLD.SP_RESERVE_FUNDRAISINGPAGE_FULL_DEV('@{replace(item().GOLDEN_RECORD_ID, '''', '''''')}', '@{item().REQUEST_MD5}', '@{replace(pipeline().RunId, '''', '''''')}', 'STARTED');",
+                          "type": "Expression"
+                        }
+                      }],
+                      "scriptBlockExecutionTimeout": "00:05:00"
+                    }
+                  },
+                  {
+                    "name": "WEB_Post",
+                    "type": "WebActivity",
+                    "dependsOn": [{ "activity": "SCR_Start", "dependencyConditions": ["Succeeded"] }],
+                    "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "typeProperties": {
+                      "method": "POST",
+                      "headers": { "Accept": "application/json", "Content-Type": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0", "Prefer": "return=representation" },
+                      "url": { "value": "@concat(item().REQUEST_URL, '?$select=mhnas_fundraisingpageid')", "type": "Expression" },
+                      "body": { "value": "@item().REQUEST_BODY", "type": "Expression" },
+                      "authentication": {
+                        "resource": "https://nasdatamig.crm11.dynamics.com",
+                        "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" }
+                      }
+                    }
+                  },
+                  {
+                    "name": "SCR_Capture",
+                    "type": "Script",
+                    "dependsOn": [{ "activity": "WEB_Post", "dependencyConditions": ["Succeeded"] }],
+                    "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                    "typeProperties": {
+                      "scripts": [{
+                        "type": "NonQuery",
+                        "text": {
+                          "value": "CALL MDM_DB.GOLD.SP_CAPTURE_FUNDRAISINGPAGE_FULL_DEV('@{replace(item().GOLDEN_RECORD_ID, '''', '''''')}', '@{replace(string(activity('WEB_Post').output.mhnas_fundraisingpageid), '''', '''''')}', '@{replace(pipeline().RunId, '''', '''''')}');",
+                          "type": "Expression"
+                        }
+                      }],
+                      "scriptBlockExecutionTimeout": "00:05:00"
+                    }
+                  },
+                  {
+                    "name": "SCR_LogPostFailure",
+                    "type": "Script",
+                    "dependsOn": [{ "activity": "WEB_Post", "dependencyConditions": ["Failed"] }],
+                    "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                    "typeProperties": {
+                      "scripts": [{
+                        "type": "NonQuery",
+                        "text": {
+                          "value": "CALL MDM_DB.GOLD.SP_LOG_FUNDRAISINGPAGE_FULL_DEV('@{replace(item().GOLDEN_RECORD_ID, '''', '''''')}', '@{replace(pipeline().RunId, '''', '''''')}', NULL, 'CREATE_UNCERTAIN', 'Fundraising Page create failed or is uncertain; reconcile before retrying.');",
+                          "type": "Expression"
+                        }
+                      }],
+                      "scriptBlockExecutionTimeout": "00:05:00"
+                    }
+                  },
+                  {
+                    "name": "FAIL_Post",
+                    "type": "Fail",
+                    "dependsOn": [{ "activity": "SCR_LogPostFailure", "dependencyConditions": ["Completed"] }],
+                    "typeProperties": { "message": "Fundraising Page create failed or is uncertain; reconcile before retrying.", "errorCode": "CREATE_UNCERTAIN" }
+                  },
+                  {
+                    "name": "SCR_LogCaptureFailure",
+                    "type": "Script",
+                    "dependsOn": [{ "activity": "SCR_Capture", "dependencyConditions": ["Failed"] }],
+                    "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                    "typeProperties": {
+                      "scripts": [{
+                        "type": "NonQuery",
+                        "text": {
+                          "value": "CALL MDM_DB.GOLD.SP_LOG_FUNDRAISINGPAGE_FULL_DEV('@{replace(item().GOLDEN_RECORD_ID, '''', '''''')}', '@{replace(pipeline().RunId, '''', '''''')}', NULL, 'XREF_CAPTURE_FAILED', 'Fundraising Page create succeeded but capture failed; reconcile before retrying.');",
+                          "type": "Expression"
+                        }
+                      }],
+                      "scriptBlockExecutionTimeout": "00:05:00"
+                    }
+                  },
+                  {
+                    "name": "FAIL_Capture",
+                    "type": "Fail",
+                    "dependsOn": [{ "activity": "SCR_LogCaptureFailure", "dependencyConditions": ["Completed"] }],
+                    "typeProperties": { "message": "Fundraising Page was created but ID capture failed; reconcile before retrying.", "errorCode": "XREF_CAPTURE_FAILED" }
+                  },
+                  {
+                    "name": "SET_NextCreated",
+                    "type": "SetVariable",
+                    "dependsOn": [{ "activity": "SCR_Capture", "dependencyConditions": ["Succeeded"] }],
+                    "typeProperties": { "variableName": "NextCreated", "value": { "value": "@string(add(int(variables('Created')), 1))", "type": "Expression" } }
+                  },
+                  {
+                    "name": "SET_Created",
+                    "type": "SetVariable",
+                    "dependsOn": [{ "activity": "SET_NextCreated", "dependencyConditions": ["Succeeded"] }],
+                    "typeProperties": { "variableName": "Created", "value": { "value": "@variables('NextCreated')", "type": "Expression" } }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "name": "SET_Return",
+        "type": "SetVariable",
+        "dependsOn": [{ "activity": "FE_Requests", "dependencyConditions": ["Succeeded"] }],
+        "typeProperties": {
+          "variableName": "pipelineReturnValue",
+          "value": [{ "key": "rowsDispatched", "value": { "type": "Expression", "content": "@int(variables('Created'))" } }],
+          "setSystemVariable": true
+        }
+      }
+    ],
+    "parameters": {
+      "PipelineId": { "type": "string" },
+      "SourceInstance": { "type": "string" },
+      "EntityId": { "type": "string" },
+      "TestRowsPerCombo": { "type": "int", "defaultValue": 10 },
+      "FirstAttributeId": { "type": "int", "defaultValue": 1 },
+      "LastAttributeId": { "type": "int", "defaultValue": 0 },
+      "AllowDevCreate": { "type": "bool", "defaultValue": false }
+    },
+    "variables": {
+      "Created": { "type": "String", "defaultValue": "0" },
+      "NextCreated": { "type": "String", "defaultValue": "0" }
+    },
+    "folder": { "name": "Dynamics" }
+  }
+}

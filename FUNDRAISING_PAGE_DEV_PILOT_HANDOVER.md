@@ -1,91 +1,190 @@
-# Fundraising Page DEV Pilot
+# Fundraising Page DEV handover
 
 ## Status
 
-The local one-row request view is prepared, but it has not been run and no
-Dynamics records have been written. This is a DEV-only pilot. Snowflake, ADF
-and Dynamics must be operated by the user; no live-system access or pipeline
-run was performed by the assistant.
+The user reported a successful DEV pilot for participant attribute `178863`:
+HTTP `201`, Dynamics ID and XREF ID
+`708e89b8-cee8-f111-84e9-7c1e5202a949`. Do not repeat that create.
+The current pilot request does not provide a fixed Dynamics GUID.
 
-## Proposed pilot scope
+The user applied the DEV ledger, revised preview, request view and tracking
+procedures, and validated the worker and controller in ADF DEV. A direct
+one-record worker run succeeded; its result is below. The controller remains
+unresolved and must not be treated as working. No full-volume, `ALL`, proposal
+source or incremental-update test has run. Only the user operates Snowflake
+and ADF; work and testing are DEV only.
 
-The local request view uses one Raiser’s Edge Event Participant Attribute
-where:
+The user has chosen to proceed with a standalone worker instead of resolving
+the controller and reported that the main pipeline was updated in ADF. The
+worker defaults to 10 requests; `0` selects all eligible requests in the
+chosen ID range. No run of this revised selection logic has been reported.
+The previously proven one-record run used the earlier worker definition.
 
-- `CATEGORY = 'Fundraiser Website Page'`
-- `VALUE` is a nonblank HTTP(S) URL no longer than 100 characters
-- The URL host is recognized as `virginmoneygiving.com` (including subdomains)
+### Confirmed partial load
 
-The payload contains `mhnas_link` from `VALUE`, `mhnas_name` as
-`VirginMoneyGiving.com` from the recognized URL host, and the fixed DEV pilot
-GUID `39c3318a-77a7-4842-87ef-7cf07bef602a` in `mhnas_fundraisingpageid`.
-Other hosts are held rather than guessed. The linked constituent had both
-`VirginMoneyGiving.com` and `Realbuzz.com` source attributes, so the
-constituent-level source does not identify the Platform for an individual
-page. The Events section marks Event and Event Participant lookups as not
-required for migration, so this pilot omits them. If Dynamics rejects the
-request because a parent is required, stop and resolve the parent mapping
-before retrying. Do not truncate long URLs or invent a Platform value.
+| Item | Result |
+|---|---|
+| RE source | Participant attribute `36571` |
+| Platform | `EverydayHero.com` |
+| Status | `CREATED` |
+| Dynamics ID and XREF | Both `88dbdd44-28f8-f111-a2d0-70a8a575b39d` |
+| Worker run ID | `38a86b7b-fafb-46af-a0e7-5a54b39ebb30` |
+| Dynamics user check | Platform and Link confirmed correct |
 
-The workbook also lists Proposal Attributes with category `Link` as a source
-in the Community Events section. That route is not included in this pilot
-until its relationship to the Event Participant route is clarified.
+This is a user-testable DEV record, not full-volume proof. Do not recreate it
+or the earlier pilot. The one successful run exercised the no-match path of
+the live duplicate check; a found duplicate and incomplete response have not
+been verified.
 
-## Evidence and limits
+### Controller issue and pause
 
-- The workbook has different migration flags and sources for Fundraising Page
-  under Events (rows 1023–1027) and Community Events (rows 3982–3986).
-- Prior Snowflake profiling found 50,624 HTTP(S) participant-attribute values
-  and 6,084 HTTP(S) proposal-attribute values. These are source rows, not
-  confirmed distinct pages.
-- Of those URL rows, 420 participant values and 109 proposal values exceeded
-  the workbook’s 100-character Link limit. The limit has not been verified
-  against live Dynamics metadata.
-- The candidate participant attribute’s comment was `page 1 of 3`, not a
-  Platform value. The constituent-level `Fundraising Website Source`
-  attribute returned multiple values for that constituent; it is not
-  page-specific.
-- The supplied Dynamics metadata confirms the Fundraising Page fields and
-  lookup navigation names, including Event Participant to
-  `msnfp_eventpackage`. It does not confirm create-required fields or the live
-  Link length limit.
-- No local Fundraising Page request view or Event Participant-to-Dynamics
-  Event Package migration view was found. A source-config entry for Dynamics
-  Event Packages exists, but that is not proof of a usable parent mapping.
-- The local request view selects the first eligible source attribute by RE
-  attribute ID. Before dispatch, inspect the one-row view output and check
-  that its URL does not already exist in Dynamics.
+The original controller repeatedly failed at its child worker's
+`SCR_ValidateRequests` with a Snowflake syntax error at `THEN`, before POST.
+The initial local worker script had a missing parenthesis; it was corrected
+and subsequently split into specific validation errors. The worker shared
+from ADF matched the local validation, activity types, SQL and Web request
+expressions; direct worker Debug then created the record above.
 
-## Business questions
+The controller JSON supplied by the user matched the local controller's
+activities, expressions, worker reference and parameters. Temporary DEV
+diagnostics calling the worker directly and through a loop reached the
+corrected validation and stopped before POST with the expected
+`CREATE_DISABLED` and `INVALID_CONTEXT` errors. The latter used
+`TestRowsPerCombo = 0` with the create gate on. The actual original controller
+still reported the earlier syntax error. Its cause is **not established**;
+do not assume publishing, a stale snapshot or folder placement caused it.
 
-1. Are participant `Fundraiser Website Page` attributes and proposal `Link`
-   attributes two separate page populations, or should one source take
-   precedence?
-2. Confirm URL-host mapping for each Platform and how redirects, custom hosts,
-   and unrecognized domains should be handled. The pilot currently recognizes
-   only the verified VirginMoneyGiving host; other hosts are held.
-3. Can one participant or proposal have multiple pages? What defines a
-   duplicate, and which value wins when the URL differs?
-4. What should happen to blank, non-HTTP(S), malformed, or over-100-character
-   URLs? Should long values be held for correction rather than truncated?
-5. Which parent links should be populated (Event, Event Participant, or
-   another record), and what should happen when a parent is missing?
-6. Are historical pages in scope, or only pages considered active/current?
-7. After initial creation, should changed URLs or Platform values update the
-   existing Dynamics page?
+The user reported deleting the temporary/diagnostic pipeline. ADF Save All
+also failed because the request included multiple operations on
+`PL_D365_CANVASSER_FULL_DEV.json`; that separate issue was deliberately
+deferred. Do not modify Canvasser or clear tracking to address Fundraising
+Page. The controller issue remains unresolved but is not a prerequisite for
+the standalone route.
 
-## Gates before dispatch
+## Scope and mapping
 
-1. The user reviews the one-row request in Snowflake DEV and confirms the
-   source URL and recognized host-derived Platform value are appropriate.
-2. Confirm that the candidate page does not already exist in Dynamics.
-3. If the API reports a missing required parent, do not retry until its
-   mapping and Dynamics ID are resolved.
-4. The user publishes/runs the local dispatcher change in ADF DEV and supplies
-   the Dynamics and XREF readback. Do not retry an uncertain POST until it has
-   been reconciled.
+Both RE populations are approved for the preview: participant attributes with
+category `Fundraiser Website Page`, and proposal attributes with category
+`Link`. Their Snowflake views read `RAW_PROD`.
 
-This pilot tests the recognized VirginMoneyGiving host mapping only; it does
-not approve mappings for other hosts or resolve the remaining business
-questions. If the API rejects the GUID or any field, hold and revise the local
-request before another run.
+| Target | RE / Snowflake source | Current rule |
+|---|---|---|
+| Platform `mhnas_name` | Attribute `VALUE` URL host | `VirginMoneyGiving.com` from the pilot; `EverydayHero.com` confirmed for the one partial-load record. Other hosts are held. |
+| Link `mhnas_link` | `VW_ODS_T_EVENTPARTICIPANTATTRIBUTES.VALUE` or `VW_ODS_T_PROPOSALATTRIBUTES.VALUE` | Nonblank HTTP(S) URL; values longer than the workbook's 100-character limit are held, not truncated. The live limit is unverified. |
+| Record ID `mhnas_fundraisingpageid` | Generated by Dynamics | Capture the returned ID in the DEV ledger and Dynamics XREF. |
+| Event / Event Participant | Not confirmed | Omitted; the pilot succeeded without them. The lookup mapping remains unresolved. |
+
+JustGiving and the other proposed host mappings were not selected; they remain
+unmapped. Facebook and Instagram links also remain held. The new workbook
+separately suggests an Event Participant `mha_fundraisingpageurl` mapping
+(500-character metadata limit); it is not the Fundraising Page Link field
+above and is not included in this route.
+
+## Local full-load assets
+
+1. [Create-once tracking ledger](./MDM_DB/GOLD/Tables/FUNDRAISINGPAGE_FULL_TRACKING_DEV.sql)
+2. [Eligibility preview](./INTEGRATION_DB/DYNAMICS/Views/VW_D365_FUNDRAISINGPAGE_FULL_PREVIEW_DEV.sql)
+3. [Request view](./INTEGRATION_DB/DYNAMICS/Views/VW_D365_FUNDRAISINGPAGE_FULL_REQUESTS_DEV.sql)
+4. [Reserve, capture and error logging procedures](./MDM_DB/GOLD/Procedures/SP_FUNDRAISINGPAGE_FULL_TRACKING_DEV.sql)
+5. [Sequential worker](<./ADF Pipeline/Dynamics/PL_D365_FUNDRAISINGPAGE_FULL_DEV.json>)
+
+The local controller definition was deleted at the user's request; it is not
+used by the standalone route.
+
+The ledger was created in DEV and must never be replaced or cleared. The
+standalone worker defaults to create-off; use one writer. In the revised local
+worker, `TestRowsPerCombo` defaults to 10, accepts 1–10 for a partial run,
+and accepts `0` for all eligible requests in the selected range. A selection
+includes live duplicates that may be held instead of created, so the input
+count is not a guaranteed create count. `FirstAttributeId` and
+`LastAttributeId` restrict both source kinds; zero means no upper limit for
+the latter.
+
+ADF Lookup returns at most 5,000 rows and allows at most 4 MB of output. An
+oversized output fails, and the worker's count check stops an incomplete
+lookup before any POST. Use narrower ID ranges or successive runs when the
+eligible population exceeds those limits. No eligible requests also stops
+with `INCOMPLETE_LOOKUP`. Full-volume runtime is untested, and failure or
+interruption still requires reconciliation of the entire affected batch.
+
+The preview holds duplicate exact trimmed source URLs, missing or ambiguous
+source identities, unresolved or suppressed privacy, unmapped platforms,
+existing XREF/writeback or ledger entries, and the known pilot. It resolves
+the participant's constituent directly and the proposal's via its prospect.
+The request view includes only rows whose sole remaining hold is the live
+duplicate check. The worker checks the target's `mhnas_link` before reserving
+and posting. A match is held; an incomplete or failed check stops processing.
+URL variants such as redirects are not canonicalised.
+
+The ledger reserves each source-qualified key and URL hash before POST.
+After a successful response, capture stores the returned GUID and XREF
+transactionally. A failed or uncertain POST, failed capture, or interrupted
+batch must be reconciled in Dynamics, the ledger and XREF before any retry.
+Successful creates are recorded in the ledger and XREF; this route does not
+log a fabricated HTTP success status.
+
+## Known evidence and limitations
+
+- The earlier preview returned 51,056 participant and 6,605 proposal rows;
+  counts included 4,854 and 956 duplicate exact-URL rows respectively.
+  Categories overlap; those counts predate the privacy, ledger and
+  EverydayHero changes and are not current eligibility counts.
+- The pilot proves one VirginMoneyGiving participant create; the partial load
+  proves one EverydayHero participant create. The proposal route, found-live-
+  duplicate handling, incomplete-response handling, controller and full-volume
+  operation remain unverified.
+- Source URL duplicates are held, not deduplicated or assigned a winner.
+  Live checks use the Dynamics equality filter; they do not prove that URL
+  variants or external concurrent creates are duplicates.
+- Initial creates are the current scope. Incremental updates, reconciliation
+  of changed URLs, parent bindings and removal/reload remain future work.
+  Re-running the create-only route may pick up newly eligible untracked rows,
+  but this has not been tested as an incremental process and will not update
+  already tracked pages. The NAS discussion describes keeping the systems
+  aligned during transition; object-specific update rules still need agreement.
+  See [NAS discussion](./Nas_Talks.txt).
+- The user has approved updating non-identity FRP fields from RE using captured
+  Dynamics IDs; the current payload contains Platform and Link. Missing target
+  records should be held for review rather than recreated. The local
+  incremental pipeline below is untested and not applied. The existing FULL
+  worker remains create-only. This is separate create plus update, not native
+  Dataverse alternate-key upsert.
+
+## Prepared incremental path — not tested
+
+The following local definitions support a standalone incremental pipeline,
+but do not yet constitute an operational recurring route:
+
+1. [Update tracking journal](./MDM_DB/GOLD/Tables/FUNDRAISINGPAGE_UPDATE_TRACKING_DEV.sql)
+2. [Update request view](./INTEGRATION_DB/DYNAMICS/Views/VW_D365_FUNDRAISINGPAGE_UPDATE_REQUESTS_DEV.sql)
+3. [Update tracking procedures](./MDM_DB/GOLD/Procedures/SP_FUNDRAISINGPAGE_UPDATE_TRACKING_DEV.sql)
+4. [Standalone incremental pipeline](<./ADF Pipeline/Dynamics/PL_D365_FUNDRAISINGPAGE_INCREMENTAL_DEV.json>)
+
+The user reported the update procedures compiled successfully in Snowflake
+DEV; deployment of the journal and request view has not been separately
+confirmed. The incremental ADF definition has not been applied or run. The
+local update-only pipeline draft was superseded by this combined pipeline.
+
+The pipeline first selects and creates eligible new pages, then selects and
+updates changed captured pages. Empty phases are permitted. Both the create
+and update gates default to false and must be enabled together. The default
+limit of 10 is shared across the two phases: create requests are selected
+first and updates use the remaining slots. Held duplicates consume selected
+slots. `0` selects all eligible requests, subject to the Lookup limits above;
+the limits apply to each phase. Large initial-create backlogs can delay
+updates in limited runs.
+
+The draft selects changed payloads for source-qualified pages captured by the
+full-create ledger and matching XREF, while preserving privacy, mapping,
+identity and duplicate holds. It sends Platform and Link only, using the
+captured Dynamics GUID and `PATCH` with `If-Match: *`, which prevents creation
+if the target does not exist. A failed or uncertain update remains held for
+reconciliation; a successful update advances the recorded payload and URL
+hashes. The separate journal records the latest update attempt, not a history
+of all changes.
+
+FULL and INCREMENTAL require a **single writer across both pipelines**, not
+just one per pipeline. Source URLs that conflict with another tracked or live
+page are held. No schedule or deletion handling is included. No live update
+test has been authorised; do not rely on or run this draft before it has been
+reviewed and tested in DEV.
