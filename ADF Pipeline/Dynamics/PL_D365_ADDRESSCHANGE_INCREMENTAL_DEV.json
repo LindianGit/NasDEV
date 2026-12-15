@@ -1,0 +1,36 @@
+{
+  "name": "PL_D365_ADDRESSCHANGE_INCREMENTAL_DEV",
+  "properties": {
+    "description": "Read-only DEV incremental routing preview. Change detection and updates are not implemented; this pipeline intentionally fails after the preview.",
+    "concurrency": 1,
+    "activities": [
+      {
+        "name": "LKP_IncrementalRoutes",
+        "type": "Lookup",
+        "dependsOn": [],
+        "policy": { "timeout": "0.00:10:00", "retry": 0, "secureInput": true, "secureOutput": true },
+        "typeProperties": {
+          "source": {
+            "type": "SnowflakeV2Source",
+            "query": "SELECT INCREMENTAL_ROUTE, COUNT(*) AS ROW_COUNT FROM INTEGRATION_DB.DYNAMICS.VW_D365_ADDRESSCHANGE_INCREMENTAL_PREVIEW_DEV GROUP BY INCREMENTAL_ROUTE",
+            "exportSettings": { "type": "SnowflakeExportCopyCommand" },
+            "treatDecimalAsString": true
+          },
+          "dataset": { "referenceName": "DS_Snowflake_Metadata", "type": "DatasetReference" },
+          "firstRowOnly": false
+        }
+      },
+      {
+        "name": "FAIL_IncrementalNotImplemented",
+        "type": "Fail",
+        "dependsOn": [{ "activity": "LKP_IncrementalRoutes", "dependencyConditions": ["Succeeded"] }],
+        "typeProperties": {
+          "message": "Incremental change detection and updates are not implemented. This preview must not dispatch records.",
+          "errorCode": "ADDRESSCHANGE_INCREMENTAL_NOT_IMPLEMENTED"
+        }
+      }
+    ],
+    "folder": { "name": "Dynamics" },
+    "annotations": []
+  }
+}

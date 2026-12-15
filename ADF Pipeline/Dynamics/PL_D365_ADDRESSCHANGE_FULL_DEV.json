@@ -1,0 +1,216 @@
+{
+  "name": "PL_D365_ADDRESSCHANGE_FULL_DEV",
+  "properties": {
+    "description": "Standalone sequential DEV historical Address Change creates. Create gate defaults off; use one writer and reconcile the entire batch after a failure.",
+    "concurrency": 1,
+    "activities": [
+      {
+        "name": "SCR_ValidateContext",
+        "type": "Script",
+        "dependsOn": [],
+        "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+        "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+        "typeProperties": {
+          "scripts": [{
+            "type": "NonQuery",
+            "text": {
+              "value": "EXECUTE IMMEDIATE $$ DECLARE CREATE_DISABLED EXCEPTION (-20001, 'Address Change DEV create gate is off.'); INVALID_SELECTION EXCEPTION (-20002, 'Address Change row count must be 1 to 10 and source ID range must be valid.'); BEGIN IF (@{if(equals(pipeline().parameters.AllowDevCreate, true), '1', '0')} <> 1) THEN RAISE CREATE_DISABLED; END IF; IF (@{if(and(and(greater(pipeline().parameters.TestRowsPerCombo, 0), lessOrEquals(pipeline().parameters.TestRowsPerCombo, 10)), and(greater(pipeline().parameters.FirstSourceId, 0), or(equals(pipeline().parameters.LastSourceId, 0), greaterOrEquals(pipeline().parameters.LastSourceId, pipeline().parameters.FirstSourceId)))), '1', '0')} <> 1) THEN RAISE INVALID_SELECTION; END IF; END; $$;",
+              "type": "Expression"
+            }
+          }],
+          "scriptBlockExecutionTimeout": "00:05:00"
+        }
+      },
+      {
+        "name": "LKP_Requests",
+        "type": "Lookup",
+        "dependsOn": [{ "activity": "SCR_ValidateContext", "dependencyConditions": ["Succeeded"] }],
+        "policy": { "timeout": "0.00:10:00", "retry": 0, "secureInput": true, "secureOutput": true },
+        "typeProperties": {
+          "source": {
+            "type": "SnowflakeV2Source",
+            "query": {
+              "value": "SELECT RE_CONSTITUENT_ADDRESS_ID, PARTY_TYPE, PARTY_D365_ID, REQUEST_URL, REQUEST_BODY, DUPLICATE_FILTER, REQUEST_MD5, COUNT(*) OVER () AS READY_REQUEST_COUNT FROM INTEGRATION_DB.DYNAMICS.VW_D365_ADDRESSCHANGE_FULL_REQUESTS_DEV WHERE RE_CONSTITUENT_ADDRESS_ID >= @{string(pipeline().parameters.FirstSourceId)} AND (@{if(equals(pipeline().parameters.LastSourceId, 0), 'TRUE', 'FALSE')} OR RE_CONSTITUENT_ADDRESS_ID <= @{if(greater(pipeline().parameters.LastSourceId, 0), string(pipeline().parameters.LastSourceId), '1')}) QUALIFY ROW_NUMBER() OVER (ORDER BY RE_CONSTITUENT_ADDRESS_ID) <= @{string(pipeline().parameters.TestRowsPerCombo)}",
+              "type": "Expression"
+            },
+            "exportSettings": { "type": "SnowflakeExportCopyCommand" },
+            "treatDecimalAsString": true
+          },
+          "dataset": { "referenceName": "DS_Snowflake_Metadata", "type": "DatasetReference" },
+          "firstRowOnly": false
+        }
+      },
+      {
+        "name": "SCR_ValidateRequests",
+        "type": "Script",
+        "dependsOn": [{ "activity": "LKP_Requests", "dependencyConditions": ["Succeeded"] }],
+        "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+        "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+        "typeProperties": {
+          "scripts": [{
+            "type": "NonQuery",
+            "text": {
+              "value": "EXECUTE IMMEDIATE $$ DECLARE INCOMPLETE_LOOKUP EXCEPTION (-20001, 'Address Change request lookup is empty or incomplete; check eligibility and Lookup limits.'); BEGIN IF (@{length(activity('LKP_Requests').output.value)} = 0 OR @{length(activity('LKP_Requests').output.value)} <> LEAST(@{if(empty(activity('LKP_Requests').output.value), '0', string(first(activity('LKP_Requests').output.value).READY_REQUEST_COUNT))}, @{pipeline().parameters.TestRowsPerCombo})) THEN RAISE INCOMPLETE_LOOKUP; END IF; END; $$;",
+              "type": "Expression"
+            }
+          }],
+          "scriptBlockExecutionTimeout": "00:05:00"
+        }
+      },
+      {
+        "name": "FE_Requests",
+        "type": "ForEach",
+        "dependsOn": [{ "activity": "SCR_ValidateRequests", "dependencyConditions": ["Succeeded"] }],
+        "typeProperties": {
+          "items": { "value": "@activity('LKP_Requests').output.value", "type": "Expression" },
+          "isSequential": true,
+          "activities": [
+            {
+              "name": "WEB_Party",
+              "type": "WebActivity",
+              "dependsOn": [],
+              "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+              "typeProperties": {
+                "method": "GET",
+                "headers": { "Accept": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0" },
+                "url": {
+                  "value": "@concat('https://nasdatamig.crm11.dynamics.com/api/data/v9.2/', if(equals(item().PARTY_TYPE, 'contact'), 'contacts', 'accounts'), '(', item().PARTY_D365_ID, ')?$select=', if(equals(item().PARTY_TYPE, 'contact'), 'contactid', 'accountid'), ',statecode')",
+                  "type": "Expression"
+                },
+                "authentication": {
+                  "resource": "https://nasdatamig.crm11.dynamics.com",
+                  "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" }
+                }
+              }
+            },
+            {
+              "name": "WEB_DuplicateCheck",
+              "type": "WebActivity",
+              "dependsOn": [],
+              "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+              "typeProperties": {
+                "method": "GET",
+                "headers": { "Accept": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0" },
+                "url": {
+                  "value": "@concat(item().REQUEST_URL, '?$select=mha_addresschangeid&$top=1&$filter=', uriComponent(item().DUPLICATE_FILTER))",
+                  "type": "Expression"
+                },
+                "authentication": {
+                  "resource": "https://nasdatamig.crm11.dynamics.com",
+                  "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" }
+                }
+              }
+            },
+            {
+              "name": "SCR_ValidateLiveChecks",
+              "type": "Script",
+              "dependsOn": [
+                { "activity": "WEB_Party", "dependencyConditions": ["Succeeded"] },
+                { "activity": "WEB_DuplicateCheck", "dependencyConditions": ["Succeeded"] }
+              ],
+              "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+              "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+              "typeProperties": {
+                "scripts": [{
+                  "type": "NonQuery",
+                  "text": {
+                    "value": "EXECUTE IMMEDIATE $$ DECLARE V_DUP VARIANT DEFAULT TRY_PARSE_JSON(BASE64_DECODE_STRING('@{base64(string(activity('WEB_DuplicateCheck').output))}')); V_PARTY VARIANT DEFAULT TRY_PARSE_JSON(BASE64_DECODE_STRING('@{base64(string(activity('WEB_Party').output))}')); INVALID_LIVE_CHECK EXCEPTION (-20001, 'Address Change duplicate response is incomplete or party is not active and matched.'); BEGIN IF (COALESCE(TYPEOF(GET(V_DUP, 'value')), 'MISSING') <> 'ARRAY' OR (ARRAY_SIZE(GET(V_DUP, 'value')) = 0 AND GET(V_DUP, '@odata.nextLink') IS NOT NULL) OR COALESCE(LOWER(TRIM(TO_VARCHAR(GET(V_PARTY, IFF('@{item().PARTY_TYPE}' = 'contact', 'contactid', 'accountid'))))), '') <> LOWER('@{item().PARTY_D365_ID}') OR COALESCE(TRY_TO_NUMBER(TO_VARCHAR(GET(V_PARTY, 'statecode'))), -1) <> 0) THEN RAISE INVALID_LIVE_CHECK; END IF; END; $$;",
+                    "type": "Expression"
+                  }
+                }],
+                "scriptBlockExecutionTimeout": "00:05:00"
+              }
+            },
+            {
+              "name": "IF_Duplicate",
+              "type": "IfCondition",
+              "dependsOn": [{ "activity": "SCR_ValidateLiveChecks", "dependencyConditions": ["Succeeded"] }],
+              "typeProperties": {
+                "expression": { "value": "@greater(length(activity('WEB_DuplicateCheck').output.value), 0)", "type": "Expression" },
+                "ifTrueActivities": [
+                  {
+                    "name": "SCR_HoldDuplicate",
+                    "type": "Script",
+                    "dependsOn": [],
+                    "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                    "typeProperties": {
+                      "scripts": [{
+                        "type": "NonQuery",
+                        "text": {
+                          "value": "CALL MDM_DB.GOLD.SP_RESERVE_ADDRESSCHANGE_FULL_DEV(@{item().RE_CONSTITUENT_ADDRESS_ID}, '@{item().REQUEST_MD5}', '@{pipeline().RunId}', 'HOLD_DUPLICATE');",
+                          "type": "Expression"
+                        }
+                      }],
+                      "scriptBlockExecutionTimeout": "00:05:00"
+                    }
+                  }
+                ],
+                "ifFalseActivities": [
+                  {
+                    "name": "SCR_Reserve",
+                    "type": "Script",
+                    "dependsOn": [],
+                    "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                    "typeProperties": {
+                      "scripts": [{
+                        "type": "NonQuery",
+                        "text": {
+                          "value": "CALL MDM_DB.GOLD.SP_RESERVE_ADDRESSCHANGE_FULL_DEV(@{item().RE_CONSTITUENT_ADDRESS_ID}, '@{item().REQUEST_MD5}', '@{pipeline().RunId}', 'STARTED');",
+                          "type": "Expression"
+                        }
+                      }],
+                      "scriptBlockExecutionTimeout": "00:05:00"
+                    }
+                  },
+                  {
+                    "name": "WEB_Create",
+                    "type": "WebActivity",
+                    "dependsOn": [{ "activity": "SCR_Reserve", "dependencyConditions": ["Succeeded"] }],
+                    "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "typeProperties": {
+                      "method": "POST",
+                      "headers": { "Accept": "application/json", "Content-Type": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0", "Prefer": "return=representation" },
+                      "url": { "value": "@concat(item().REQUEST_URL, '?$select=mha_addresschangeid')", "type": "Expression" },
+                      "body": { "value": "@item().REQUEST_BODY", "type": "Expression" },
+                      "authentication": {
+                        "resource": "https://nasdatamig.crm11.dynamics.com",
+                        "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" }
+                      }
+                    }
+                  },
+                  {
+                    "name": "SCR_Capture",
+                    "type": "Script",
+                    "dependsOn": [{ "activity": "WEB_Create", "dependencyConditions": ["Succeeded"] }],
+                    "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                    "typeProperties": {
+                      "scripts": [{
+                        "type": "NonQuery",
+                        "text": {
+                          "value": "CALL MDM_DB.GOLD.SP_CAPTURE_ADDRESSCHANGE_FULL_DEV(@{item().RE_CONSTITUENT_ADDRESS_ID}, BASE64_DECODE_STRING('@{base64(string(activity('WEB_Create').output.mha_addresschangeid))}'), '@{pipeline().RunId}');",
+                          "type": "Expression"
+                        }
+                      }],
+                      "scriptBlockExecutionTimeout": "00:05:00"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "parameters": {
+      "TestRowsPerCombo": { "type": "int", "defaultValue": 10 },
+      "FirstSourceId": { "type": "int", "defaultValue": 1 },
+      "LastSourceId": { "type": "int", "defaultValue": 0 },
+      "AllowDevCreate": { "type": "bool", "defaultValue": false }
+    },
+    "folder": { "name": "Dynamics" },
+    "annotations": []
+  }
+}

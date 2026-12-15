@@ -1,6 +1,74 @@
-# Address Change DEV pilot handover
+# Address Change DEV handover
 
-## Status at 27 November 2026
+## Closure status at 15 December 2026
+
+The user considers this object closed for the current DEV partial-load
+exercise. A 10-row real-address FULL run completed: **two records were
+created and both returned Dynamics IDs were captured in GOLD.XREF; eight
+rows were held as possible duplicates**. An earlier one-row run held one
+additional possible duplicate. These are possible matches, not confirmed
+duplicates. The earlier synthetic pilot is separate from these results.
+
+| RE constituent-address link ID | Result | Dynamics record |
+|---|---|---|
+| 8905 | CREATED; XREF captured | [Open](https://nasdatamig.crm11.dynamics.com/main.aspx?pagetype=entityrecord&etn=mha_addresschange&id=da081847-d6f8-f111-a2d0-7c1e5202a949) |
+| 46083 | CREATED; XREF captured | [Open](https://nasdatamig.crm11.dynamics.com/main.aspx?pagetype=entityrecord&etn=mha_addresschange&id=3a2008c3-d6f8-f111-a2d0-70a8a575b916) |
+| 8825, 9247, 25568, 45871, 45960, 58767, 59010, 59699 | HOLD_DUPLICATE | Not created by this run |
+| 59436 | HOLD_DUPLICATE in preceding run | Not created by this run |
+
+This proves a small DEV partial load, not a full-volume load or incremental
+processing. Historical scope is a valid constituent-address `DATE_TO`
+before the current date. Records are subject to unique source/address and
+party resolution, privacy, field-length, existing tracking/XREF and live
+Dynamics checks. The user approved real-address creation in DEV and chose
+to hold possible matches.
+
+The duplicate filter compares populated source address fields for the same
+party; blank target values count as possible matches, and formatting
+differences can evade an exact comparison. Country is omitted pending the
+workbook's ISO-country mapping. Star-only masked values are omitted; do not
+assume all possible masking formats are detected.
+
+Use the standalone FULL pipeline with one writer, the create gate enabled
+only for an approved DEV run, and at most ten selected rows. It excludes
+tracked source IDs. Reconcile the entire run after a failure because
+iterations may continue. Never clear or recreate the tracking ledger to
+retry. Larger full loads and performance tuning are future work when
+requested by the business.
+
+The incremental pipeline is a **non-dispatching preview** that fails
+explicitly: change detection, updates and incremental dispatch are not
+implemented. Held duplicate review and ISO-country mapping remain future
+work; they do not invalidate the accepted DEV partial-load result.
+
+| Current local definition | Purpose |
+|---|---|
+| [FULL preview](./INTEGRATION_DB/DYNAMICS/Views/VW_D365_ADDRESSCHANGE_FULL_PREVIEW_DEV.sql) | Historical scope, eligibility and holds. |
+| [FULL requests](./INTEGRATION_DB/DYNAMICS/Views/VW_D365_ADDRESSCHANGE_FULL_REQUESTS_DEV.sql) | Real-address payload, duplicate filter and fingerprint. |
+| [FULL tracking table](./MDM_DB/GOLD/Tables/ADDRESSCHANGE_FULL_TRACKING_DEV.sql) | Create-once hybrid tracking ledger. |
+| [FULL tracking procedures](./MDM_DB/GOLD/Procedures/SP_ADDRESSCHANGE_FULL_TRACKING_DEV.sql) | Caller-rights reservation and owner-rights transactional capture into tracking and GOLD.XREF. |
+| [FULL pipeline](<./ADF Pipeline/Dynamics/PL_D365_ADDRESSCHANGE_FULL_DEV.json>) | Sequential DEV create and capture worker. |
+| [Incremental preview](./INTEGRATION_DB/DYNAMICS/Views/VW_D365_ADDRESSCHANGE_INCREMENTAL_PREVIEW_DEV.sql) | Held create/update/review routing, with no dispatch. |
+| [Incremental pipeline](<./ADF Pipeline/Dynamics/PL_D365_ADDRESSCHANGE_INCREMENTAL_DEV.json>) | Explicitly fails until incremental processing is implemented. |
+
+### Reservation and tracking notes
+
+Reservation uses caller rights so request validation runs under the Script
+activity's role. A failed request's fingerprint matched under
+`R_NAS_ETL_DEV`, but not under the procedure's former `ACCOUNTADMIN` owner
+role. The exact source of that role-dependent difference was not established.
+The user granted the ETL role `INSERT` on the DEV ledger; this also permits
+direct inserts, which must not bypass the reservation procedure.
+
+The original unique constraint on nullable `D365_GUID` blocked a second
+reservation. The user replaced it with an active unique constraint on
+`(D365_GUID, GUID_UNIQUE_SCOPE)`. Procedures set the scope to the source ID
+while pending and zero when captured, and validate it during capture.
+Snowflake did not support changing this hybrid-table column to `NOT NULL`;
+it is nullable, so direct writes can bypass the intended uniqueness
+invariant. Keep writes through the procedures and use one writer.
+
+## Earlier synthetic pilot (27 November 2026)
 
 **One synthetic Address Change record was created and verified in Dynamics
 DEV by API readback and the user's Power Apps table inspection.** Its Party
@@ -11,8 +79,8 @@ isolated capture procedure. The returned ID was manually reconciled into
 test-only tracking. Required permissions were subsequently granted and the
 capture procedure was successfully called using the ADF role alone.
 
-This demonstrates a synthetic DEV write, not migration of real RE address
-values, full-load readiness or a fully verified automated capture/audit flow.
+At that time this demonstrated a synthetic DEV write, not migration of real
+RE address values or a fully verified automated capture/audit flow.
 **Do not rerun the POST, remove the tracking row or clear guards to retry.**
 
 | Item | Value |
@@ -59,8 +127,9 @@ The remaining preferred-flag values were not profiled; do not interpret
 Candidate `8478` had a parseable end date before the selection date, one
 source link and one address, one golden record, known non-suppressed privacy
 status, and one matching Dynamics Account identity across golden IDs and
-Dynamics XREF. An end date was only a technical selection criterion, not an
-approved rule for address history or a verified address-change event date.
+Dynamics XREF. At the time, the end date was only a technical selection
+criterion, not a verified address-change event date. The later DEV FULL
+scope is historical links with a valid `DATE_TO` before today.
 
 The user selected synthetic address values and confirmed DEV creation was
 safe from unwanted automation effects. Real address values were neither
@@ -156,10 +225,10 @@ tracking row and called the procedure with the existing matching ID,
 returning `CAPTURED`. The procedure accepts that matching row without
 inserting another; this return value does not mean a new row was inserted.
 
-**Automatic capture through ADF has not been reverified after the fix.**
-The user found no writeback-state row for the test identity. Audit logging
-for the original run therefore remains unresolved; do not claim a logged
-successful end-to-end ADF run.
+**Automatic capture for this synthetic pilot was not reverified after the
+fix.** The user found no writeback-state row for the test identity. Audit
+logging for the original synthetic run remains unresolved. The later
+standalone FULL pipeline did capture two real-address records into GOLD.XREF.
 
 ## Files and safety
 
@@ -240,69 +309,66 @@ Alternatively, select the matching environment in Power Apps, open
 Tables -> Address Change -> Data, and display Line 1. Find
 `SYNTHETIC TEST ADDRESS 8478`, not the submitted name marker.
 
-Suitable manager-facing wording:
+Historical manager-facing wording for the synthetic pilot:
 
 > A synthetic Address Change record was successfully created in Dynamics
 > DEV using a Party resolved from RE through Snowflake. Its returned ID was
 > manually reconciled into isolated tracking. Real-address mapping,
 > automatic ADF capture and audit verification remain outstanding.
 
-## Workbook mappings and business questions
+## Full mapping: workbook rows 2782-2808
 
-Eight fields are marked Y in Mapping V6:
+The Y/N column is the workbook's "Required field for migration/sync".
+`A` is `RAW.RAISERS_EDGE.VW_ODS_T_ADDRESSES`; `CA` is
+`RAW.RAISERS_EDGE.VW_ODS_T_CONSTITUENTADDRESSES`, joined on
+`CA.ADDRESS_ID = A.ID`. "Not sent" means absent from the FULL payload;
+it does not assert what Dynamics ultimately stores.
 
-| Row | Workbook RE source | Dynamics field | Pilot treatment |
-|---|---|---|---|
-| 2786 | Addresses: City | `mha_address_city` | Omitted |
-| 2787 | Addresses: Country Description; ISO-country reference notes | `mha_address_country` | Omitted; target is text |
-| 2788 | Addresses: AddressLine1 | `mha_address_line1` | Synthetic value only |
-| 2789 | Addresses: AddressLine2 | `mha_address_line2` | Omitted |
-| 2790 | Addresses: AddressLine3 | `mha_address_line3` | Omitted; workbook says line 4 not required |
-| 2791 | Addresses: Postcode | `mha_address_postalcode` | Omitted |
-| 2792 | Addresses: CountyDescription | `mha_address_stateorprovince` | Omitted |
-| 2795 | Addresses: Constituent ID via joining table; Contact or organisation | `mha_partyid` | Verified DEV Account binding |
+| Row | Dynamics display / logical field | Workbook | Source / FULL-load treatment |
+|---:|---|:---:|---|
+| 2782 | Created By / `createdby` | N | Not sent; Dynamics-managed audit field. |
+| 2783 | Created On / `createdon` | N | Not sent; Dynamics-managed audit field. |
+| 2784 | Created By (Delegate) / `createdonbehalfby` | N | Not sent. |
+| 2785 | Import Sequence Number / `importsequencenumber` | N | Not sent. |
+| 2786 | City / `mha_address_city` | Y | `A.CITY`, trimmed; omitted when blank or star-only masked. |
+| 2787 | Country / `mha_address_country` | Y | **Not sent.** Workbook calls for Country Description to ISO-country reference mapping; mapping is not implemented. Target is text. |
+| 2788 | Line 1 / `mha_address_line1` | Y | `A.ADDRESSLINE1`, trimmed; omitted when blank or star-only masked. |
+| 2789 | Line 2 / `mha_address_line2` | Y | `A.ADDRESSLINE2`, trimmed; omitted when blank or star-only masked. |
+| 2790 | Line 3 / `mha_address_line3` | Y | `A.ADDRESSLINE3`, trimmed; omitted when blank or star-only masked. Workbook says line 4 is not required. |
+| 2791 | Postal Code / `mha_address_postalcode` | Y | `A.POSTCODE`, trimmed; omitted when blank or star-only masked. |
+| 2792 | County / `mha_address_stateorprovince` | Y | `A.COUNTYDESCRIPTION`, trimmed; omitted when blank or star-only masked. |
+| 2793 | Address Change / `mha_addresschangeid` | N | Dynamics-generated ID is captured into the DEV tracking ledger and GOLD.XREF after a successful create. |
+| 2794 | Changed On / `mha_name` | N | Not sent. This is a text field; the synthetic pilot returned a Dynamics timestamp rather than its submitted test name. RE `DATE_TO` is not mapped here. |
+| 2795 | Party / `mha_partyid` | Y | `CA.CONSTITUENT_ID` resolves through RE and Dynamics GOLD.XREF and golden IDs. The unique Contact or Account is sent with the matching `mha_partyid_contact@odata.bind` or `mha_partyid_account@odata.bind`. |
+| 2796 | Modified By / `modifiedby` | N | Not sent; Dynamics-managed audit field. |
+| 2797 | Modified On / `modifiedon` | N | Not sent; Dynamics-managed audit field. |
+| 2798 | Modified By (Delegate) / `modifiedonbehalfby` | N | Not sent. |
+| 2799 | Record Created On / `overriddencreatedon` | N | Not sent; workbook says the RE value is not required. |
+| 2800 | Owner / `ownerid` | N | Not sent; no RE owner mapping implemented. |
+| 2801 | Owning Business Unit / `owningbusinessunit` | N | Not sent. |
+| 2802 | Owning Team / `owningteam` | N | Not sent. |
+| 2803 | Owning User / `owninguser` | N | Not sent. |
+| 2804 | Status / `statecode` | N | Not sent. |
+| 2805 | Status Reason / `statuscode` | N | Not sent. |
+| 2806 | Time Zone Rule Version Number / `timezoneruleversionnumber` | N | Not sent. |
+| 2807 | UTC Conversion Time Zone Code / `utcconversiontimezonecode` | N | Not sent. |
+| 2808 | Version Number / `versionnumber` | N | Not sent. |
 
-Changed On (`mha_name`), Record Created On, Owner and Status are marked N.
-The pilot name marker was a technical test choice, not an approved mapping.
+The six mapped address strings have a 100-character limit. Requests exceeding
+the limit or with no usable mapped address value are held. Null values are
+omitted from the payload rather than sent as explicit nulls.
 
-Business input is needed on:
+### Source identity and selection, not target payload fields
 
-1. **Meaning and scope:** Does Address Change represent an old address,
-   a new address or a change event? Which current/historical records and
-   periods belong here, and which remain in Contact/Account address slots?
-2. **Source selection and dates:** What do preferred flags and start/end
-   dates mean? What proves an actual address change, and what stable source
-   ID identifies it?
-3. **Field mapping:** Confirm all Y fields, blanks, length exceptions,
-   county and postcode handling. Confirm how the workbook's ISO-country
-   notes translate to the live text field, and retain or revise the agreed
-   omission of address line 4.
-4. **Party, privacy and retention:** Confirm Contact/Account rules,
-   missing or ambiguous identities, suppressed constituents, permitted real
-   address data, access controls and retention.
-5. **Duplicates and automation:** Agree existing-record matching,
-   repeat loads, target-generated Changed On values, owner/defaults and
-   whether Address Change creation changes other addresses or triggers
-   automation. The user's safety confirmation applied to this DEV pilot.
-6. **Transition and acceptance:** Agree updates/deletions, field ownership,
-   retained RE history, reconciliation and business sign-off.
+| Source / technical field | Treatment |
+|---|---|
+| `CA.ID` | Source link ID used for this load; tracking and GOLD.XREF use `ADDRESSCHANGE:<CA.ID>`. |
+| `CA.ADDRESS_ID` | Joins the source address; not sent to Dynamics. |
+| `CA.DATE_TO` | Parsed for historical selection before today; not sent as Changed On. |
+| Privacy, party IDs, existing tracking and XREF | Used as eligibility and replay guards; not address payload fields. |
 
-## Next technical actions
-
-1. Preserve the created record, tracking row and original ADF failure
-   evidence. Do not rerun the POST.
-2. Verify capture through an ADF Script-only test using the already
-   verified ID and `LS_Snowflake`; do not include a Web POST. Confirm that
-   the tracking count remains one. Obtain approval before changing or
-   adding pipeline activities.
-3. Investigate the original failure-logging activity and missing
-   writeback-state row. Do not overwrite failure evidence with an invented
-   success or blindly call an unverified logging procedure.
-4. Investigate why Dynamics replaced the name marker; establish reliable
-   duplicate detection before any further creates.
-5. After business decisions, implement real address transformations,
-   durable source identity/capture, controlled batches, retries and
-   reconciliation. Retest representative records before a full DEV load.
-
-The synthetic pilot does not close the existing business gates or prove
-that the implementation will run independently of RE after retirement.
+Future work, when requested, includes review of held possible duplicates,
+ISO-country mapping, incremental change detection and updates, and planning
+and performance tuning for a full-volume load. The earlier synthetic
+pilot's audit gap remains historical and is separate from the confirmed
+FULL tracking and XREF capture.
