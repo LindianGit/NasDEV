@@ -43,7 +43,7 @@ population load is implied.
 | Event and Contact | Event Participant | The verified participant pilot required its Event and a unique Contact. Parent lookup readback and status-source precedence remain to be confirmed before scaling. See [Event Participant handover](EVENT_PARTICIPANT_DEV_HANDOVER.md). |
 | Membership Category and Contact or Account | Membership | The existing Membership view requires one active, uniquely resolved Category and one customer identity. The 11 historical Category name matches remain under review; newly captured IDs must be available to the Membership view. See [Membership Category handover](MEMBERSHIP_CATEGORY_DEV_HANDOVER.md) and [Membership view](INTEGRATION_DB/DYNAMICS/Views/VW_D365_MSNFP_MEMBERSHIP.sql). |
 | Contact and Payment Method | Direct Debit test | The successful DEV test linked both. The missing Payment Method was a likely, not proven, cause of earlier failures; this does not establish a general real-data rule. See [Direct Debit handover](DIRECT_DEBIT_DEV_HANDOVER.md). |
-| Transaction | Transaction Line | The Gift pilot created and captured its Transaction before its line. This confirms the dependency for that pilot, not readiness for the wider Gift load. |
+| Transaction and Restriction (Designation) | Transaction Line | The Gift pilot linked both. Fund 57 was recovered and resolved through its captured Designation XREF before the extract refreshed. The user subsequently reported ten lines created and captured in FULL run `32b8c4dc-8dee-4caa-9947-9f5863f605ad`. This proves the agreed positive, single-split DEV scope, not full-population readiness. |
 
 Existing Dynamics parents may be used when their identity is resolved and
 appropriate; the order does not require recreating them. Keep missing or
@@ -120,10 +120,38 @@ the whole affected batch in Dynamics, the ledger and XREF before any retry.
 Use one writer across all Gift pipelines, including the pilot and these workers.
 Neither new worker sends Transaction Lines.
 
-The workers default to 10 selected requests and currently accept only 1–10;
-`0`/all remains disabled for this bounded exception. ADF Lookup has
-5,000-row/4-MB limits; an empty or incomplete lookup fails before dispatch.
+The existing parent Transaction FULL worker defaults to 10 requests and still
+accepts only 1–10; it is unchanged by the incremental approval draft below.
 Selection can include live duplicates, so its count is not a guaranteed create
-count. These objects have not been compiled or run in DEV, and the conditional
-create and capture path is not yet proven by the earlier POST-based pilot.
-Incremental processing must not be tested until authorised.
+count. Incremental processing must not be deployed or tested until authorised.
+
+### Transaction incremental: minimal local approval draft
+
+The user selected parent **Transaction**, not Transaction Line, and chose
+minimal preparation without a new baseline table or procedures.
+
+- New [incremental request view](./INTEGRATION_DB/DYNAMICS/Views/VW_D365_TRANSACTION_INCREMENTAL_REQUESTS_DEV.sql):
+  Snowflake classifies eligible new records as `CREATE`; existing captured
+  targets are `PATCH_HELD` with `BASELINE_REQUIRED`, not presumed changed.
+  Other create/identity holds remain visible for review.
+- Updated [existing incremental pipeline](<./ADF Pipeline/Dynamics/PL_D365_TRANSACTION_INCREMENTAL_DEV.json>):
+  selects only dispatchable CREATE candidates, defaults to ten, accepts a
+  positive count or `0 = ALL`, and reads one request per iteration rather
+  than introducing a BATCH pipeline or exceeding Lookup limits.
+- `AllowDevCreate` and `AllowCreateOnly` both remain false. Financial and
+  other PATCH updates cannot dispatch: held rows have no executable body or
+  fingerprint, and the pipeline excludes them. The review-only draft payload
+  is not an approved PATCH payload. No `NO_CHANGE` classification is claimed.
+- Existing FULL eligibility, reservation/completion procedures, identity/XREF
+  capture and ledger are reused unchanged. The shared preview consumed by
+  FULL is unchanged. No new table, procedure, helper pipeline or schedule
+  is introduced. Use one writer across FULL, incremental and pilot routes.
+- Lookup/request failures explicitly stop the loop; uncertain writes retain
+  their reservation for reconciliation. All automatic activity retries are off.
+
+These are local review drafts only, not Snowflake-compiled, ADF-validated,
+deployed or executed. After approval, the new SQL view must be created/granted
+before the revised ADF definition can use it. Do not deploy or enable now.
+Reliable change detection, a successful-payload baseline, allowed update
+fields, financial rules, null-clearing semantics, PATCH outcome tracking and
+controlled update retries remain separate work requiring approval and testing.
