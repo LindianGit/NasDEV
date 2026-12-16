@@ -1,31 +1,81 @@
 # DEV full-load approach
 
-I used this approach when converting migration pilots to full loads:
+Use this as the execution checklist for every pilot-to-FULL conversion,
+not just background reading. Prioritise getting each object working with
+an agreed partial FULL load; full-population runs and performance tuning
+are later work, not prerequisites for moving to the next object.
 
-- Start with the existing pilot and reuse its proven components.
-- For mappings, consult both the [current WIP workbook](<./NAS DM Source to Target Mappings Current WIP 1.xlsx>)
-  and the [new workbook](<./NAS Source to Target Mappings New.xlsx>).
-  Identify any differences and seek confirmation rather than silently choosing.
-- Map fields with suitable sources. Omit fields without confirmed mappings;
-  revisit them later without delaying the load.
-- Reuse established evidence. Do not repeat checks unless something has
-  changed or the check is needed for a safe, correct load.
-- Do not add checks merely for completeness or to demonstrate activity.
-  Repeat a check only when it is changed, prerequisite, or required to
-  confirm a load decision or reconcile an uncertain result.
-- For a new object, use the minimum evidence set: source scope and
-  eligibility; unique identity and target duplicates; parent/dependency
-  coverage; approved payload fields; bounded partial-load proof; tracking;
-  reconciliation; and exception/uncertain-POST handling.
-- Check the load scope and protect against duplicates. Load safe candidates;
-  review identity conflicts separately.
-- Track the records created in Dynamics, including their source ID, Dynamics ID
-  and run ID. Confirm tracking for each object before relying on it.
-- Reuse the shared dispatcher where appropriate. Preserve existing object
-  routing, response-ID selection and XREF capture.
-- Keep local SQL definitions up to date with the changes made in DEV.
+## Required execution sequence
+
+Start each object with three short statements: **pilot evidence being reused,
+genuinely new blockers or differences, and the next concrete action**.
+Do not begin with a fresh round of generic profiling.
+
+| Step | Required action | Completion criterion |
+|---|---|---|
+| 1. Reuse evidence | Read the existing pilot/handover and reuse proven payloads, bindings, response-ID selection and capture components. Distinguish pilot-specific constants from reusable mappings. | State what is already proven and what has actually changed. Do not re-prove unchanged behaviour. |
+| 2. Confirm scope and mappings | Use both the [WIP workbook](<./NAS DM Source to Target Mappings Current WIP 1.xlsx>) and [new workbook](<./NAS Source to Target Mappings New.xlsx>). Retain the agreed record scope and mapping decisions. | Confirm usable fields, approved omissions and discrepancies requiring a decision. Previously accepted omissions do not block the load again. |
+| 3. Adapt the established pattern | Reuse the closest working FULL route and existing request, tracking and capture components. Prepare complete local SQL/JSON definitions, including every correction. | One coherent implementation with the standard controls below; no unnecessary replacement architecture or extra objects. |
+| 4. Resolve only actual blockers | Investigate missing parents, ambiguous identities or errors affecting the selected records. Resolve only the specific dependencies needed. | Safe candidates can proceed. Do not require a full parent-population load or restart all earlier checks after fixing one dependency. |
+| 5. Prove the changed FULL route | Run the agreed partial FULL load with duplicate protection, correct target IDs, capture and completion tracking. A new write path or dependency may need focused proof; unchanged pilot behaviour does not. | The run accounts for selected records and records successful source IDs, Dynamics IDs and run ID. Reconcile failures or uncertain writes before retrying. |
+| 6. Close and move on | Immediately record the result, run ID, counts, scope, omissions and deferred work in the existing handover. Keep local definitions aligned with the user's deployed changes. | Once the agreed load and tracking succeed, close the FULL milestone and move to the next object. Do not introduce another confirmation loop. |
+
+## Consistency rules
+
+- Keep the operator-facing pattern **FULL and INCREMENTAL**. Do not introduce
+  a separate BATCH load mode. Handle necessary pagination internally using
+  an established compatible pattern; explain and obtain approval for a
+  materially different design before building it.
+- Standard record controls are default `10`, an operator-selected positive
+  count, or `0 = ALL` eligible records. Do not turn the default into an
+  arbitrary ten-row ceiling. Respect actual service limits without silent
+  truncation. Document legacy exceptions honestly; align them when revised.
+- Reuse existing tables, procedures, pipelines and capture helpers first.
+  Identify why any additional object is necessary before creating it.
+  Do not alter a successful FULL route merely to prepare incremental work.
+- Snowflake classifies CREATE/PATCH requests and supplies their target and
+  payload; ADF executes the permitted request and records the outcome.
+  A captured ID alone is not evidence that a source record changed.
+  Keep unapproved updates held and distinguish preparation from execution.
+- Supply complete corrected ADF JSON in the normal local folder for the
+  user to copy, not repeated fragments for manual repair. Validate JSON,
+  references, variable types/defaults and safety gates locally before handoff.
+  In this ADF editor, Boolean variables use `Boolean` with literal
+  `true`/`false`; Boolean parameters use `bool`.
+- Preserve existing shared-dispatcher routing, response-ID selection and
+  XREF capture. Retain duplicate guards, explicit error reporting, identity
+  tracking and uncertain-write protection; faster delivery does not mean
+  bypassing these controls.
+
+## Check gate and stopping rule
+
+Before requesting another diagnostic or rerun, state **the unresolved
+decision it will answer and why existing evidence is insufficient**.
+If neither can be stated, do not request the check. Batch independent
+necessary diagnostics rather than sending repeated one-query instructions.
+
+When blocked, give the failure, the smallest targeted correction and the
+next action. Do not revisit unrelated mappings, rebuild the process or
+repeat the complete eligibility review. Stop an uncertain writer and
+reconcile the affected records before retrying; never clear tracking to
+force another create.
+
+A successful tracked partial FULL load closes the agreed FULL scope.
+It does not establish mapping completeness, multi-split support, full-volume
+performance, incremental updates or production approval. List those as
+deferred work instead of reopening the completed FULL milestone. Prepare
+incremental changes separately only when requested, with execution gates
+off until approved; do not describe an untested draft as working.
+
+For Transaction Line, reuse the [Gift pilot and successful ten-line FULL
+run](./TRANSACTION_LINE_DEV_HANDOVER.md). Fund 57 recovery was a genuine new
+dependency; repeating basic line creation proof, changing pipeline structure
+mid-task and repairing avoidable JSON type errors must not become the pattern
+for subsequent objects.
 
 The user makes Snowflake and ADF changes. Work and testing are DEV only.
+Local changes require permission. The user reviews and creates Git commits;
+the assistant must not start commits.
 
 ## Dynamics object creation order
 
@@ -53,6 +103,163 @@ confirmed or changed.
 Tracking identifies records for possible removal; it does not by itself
 provide a tested removal-and-reload process. That process must be verified
 before it is relied on.
+
+## Restriction (Designation) FULL preparation
+
+Local DEV definitions prepared for user review on 16 December 2026.
+The user supplied a compiled request preview with ten eligible Funds:
+two Active and eight Inactive, then reported that records were written to
+Dynamics. No run ID or completion summary was supplied, so final-state
+completion and ledger capture are not independently verified. The user
+declined further checks; do not request another verification run.
+Reuse the successful Fund 57 recovery and ten-line result above; do not
+repeat that pilot. Existing Fund mapping, shared dispatcher, Transaction
+and Transaction Line routes are unchanged.
+
+### Mapping and scope
+
+Reviewed both workbooks: WIP `Mapping V6`, rows 1265-1307, and new
+`Metadata V4&5`, rows 3921-3983. Retain the proven mapping:
+
+| RE / source | Dynamics | Treatment |
+|---|---|---|
+| Funds `ID` | `mha_sourceid` | Numeric RE row ID as text; also the tracking key `DESIGNATION:<ID>`. |
+| Funds `FUNDCODE` | `msnfp_designationcode` | Restriction Code, preserving the existing mapper and Fund 57's `GENERAL`. The workbooks label this Fund ID; WIP row 1278's alphanumeric examples identify the business code, not the numeric row ID. |
+| Funds `FUNDDESCRIPTION` | `msnfp_name` | Required nonblank name, maximum 160 characters. |
+| Funds `FUNDCATEGORYDESCRIPTION` | `msnfp_designationgroup` | Optional mapped category description, maximum 100 characters. |
+| Funds `ISRESTRICTED` | `msnfp_restrictiontype` | Existing values: `831250002` Restricted, `831250001` Unrestricted. Unknown values stay out. |
+| Funds `DATESTART` / `DATEFINISH` | `msnfp_startdate` / `msnfp_enddate` | Send usable dates; omit absent dates. Malformed or reversed dates are not eligible. |
+| Funds `ACTIVE` | `statecode` / `statuscode` | Create as `0`/`1`, capture, then apply and verify source `0`/`1` or `1`/`2`. WIP's blanket status-reason `1` conflicts with inactive Funds; retain the proven Fund 57 state/status pairs. |
+| Constant `Raisers Edge` | `mha_source` | Same as the existing Fund payload. |
+| Deterministic new GUID | URL `msnfp_designationid` | Create-only PATCH, `If-None-Match: *`; never update a pre-existing Restriction. |
+
+Restriction Category still has no confirmed target field. WIP-only
+Department Code and zz Project Code have no usable RE source or dimension
+crosswalk in either workbook. Omit those fields, Gift Aid eligibility and
+currency rather than guess; defaults are not verified. The request view
+contains explicit instructions for adding confirmed mappings later.
+These omissions do not prevent the agreed DEV partial FULL load.
+No new User, parent Restriction or other reference object is required by
+this payload; leave optional owner and parent bindings out.
+
+Only unique positive RE Fund IDs, unique normalised Fund codes, valid mapped
+fields and known state/status pairs are eligible. Retain the existing Fund
+view's gates. Exclude all known existing extract matches, XREFs, previous
+writeback attempts and FULL reservations, including Fund 57. A live duplicate
+check also tests RE source ID, code and the deterministic GUID immediately
+before reservation. Existing Restrictions are not automatically adopted,
+updated or duplicated.
+
+### Deployment order and next action
+
+The user creates/grants these SQL objects in DEV, in order:
+
+1. [Create-once ledger](MDM_DB/GOLD/Tables/DESIGNATION_FULL_TRACKING_DEV.sql).
+   New because the one-off dependency test has no reusable FULL ledger;
+   never replace or clear this table.
+2. [FULL request view](INTEGRATION_DB/DYNAMICS/Views/VW_D365_DESIGNATION_FULL_REQUESTS_DEV.sql).
+   Reuses the existing Fund mapper and DEV endpoint configuration; no
+   metadata registration is needed for this standalone route.
+3. [Reservation, capture and completion procedures](MDM_DB/GOLD/Procedures/SP_DESIGNATION_FULL_TRACKING_DEV.sql).
+   Follow the existing Package atomic ledger/XREF capture pattern. The local
+   generic `SP_XREF_CAPTURE_D365_ID` definition has an empty body, so it is
+   not a reliable implementation to extend. No shared procedure is changed.
+
+Then run this one read-only query to confirm compilation, permissions and
+the first eligible requests, not to re-prove the existing pilot:
+
+```sql
+SELECT SOURCE_RECORD_ID, RE_FUND_CODE, TARGET_GUID,
+       FINAL_STATECODE, FINAL_STATUSCODE, REQUEST_BODY, FINAL_STATE_BODY
+FROM INTEGRATION_DB.DYNAMICS.VW_D365_DESIGNATION_FULL_REQUESTS_DEV
+ORDER BY RE_FUND_ID
+LIMIT 10;
+```
+
+After review, the user creates/validates/publishes the complete local
+[FULL pipeline](<ADF Pipeline/Dynamics/PL_D365_DESIGNATION_FULL_DEV.json>).
+Defaults: `TestRowsPerCombo = 10`, `FirstSourceId = 1`, `LastSourceId = 0`
+(no upper bound), `AllowDevCreate = false`. Choose a positive count or
+`0 = ALL`; no ten-row cap, BATCH helper or schedule is added. Only enable
+creation for the agreed DEV run. One request per lookup avoids Lookup row
+and output-volume ceilings. The inherited 24-hour Until timeout is a service
+bound, not proof of full-volume throughput.
+
+The route reserves before creation, verifies the returned Designation ID
+and Active pair, atomically captures `DESIGNATION:<RE Fund ID>` in XREF, then
+applies and verifies the final state on that same captured target using
+update-only `If-Match: *`. It applies the final pair to both active and
+inactive new records, keeping one linear, failure-stopping activity chain.
+Only after final-state verification does the ledger become `CREATED` and
+the successful count increase. Summary counts come from the persisted ledger
+and must match the loop count. Zero/insufficient eligible rows are reported
+explicitly. Native Boolean variables and failure-stop handlers follow the
+successful Transaction Line FULL pattern.
+
+Use one Designation/XREF writer across this route, shared dispatch and
+dependency recovery; do not run dependent line/payment loads during the
+create/capture/final-state sequence. Automatic retries are off. `STARTED`
+means creation/capture may be uncertain; `CAPTURED` means the target/XREF
+exists but finalisation/completion may be unfinished. Stop and reconcile
+that same target before retrying; never clear a reservation, replay Fund 57
+or create a replacement after a finalisation failure.
+
+Record the reported Dynamics writes without claiming a separately verified
+completion summary. Incremental preparation below is independent of that
+result; it must not change or rerun the FULL route.
+
+Local validation passed: JSON parsing; all 23 activities' references and
+dependency scopes; native Boolean defaults/assignments; disabled create
+gate; DEV authentication; conditional create/update headers; capture before
+finalisation and completion; and both failure-stop paths. Twenty focused
+local expression fixtures covered record counts `0`, `1`, `10`, `11` and
+`5000`, invalid selections, gate control, loop stopping and Fund-code URL/
+apostrophe escaping. All 42 expressions had balanced quotes/parentheses.
+These checks do not substitute for Snowflake compilation or ADF validation.
+
+### Restriction incremental: minimal local approval draft
+
+Prepared at the user's request using the same scope as the parent Transaction
+incremental draft: CREATE candidates now, existing-record PATCH held.
+**Not deployed, Snowflake-compiled, ADF-validated or executed.**
+
+- New [incremental request view](INTEGRATION_DB/DYNAMICS/Views/VW_D365_DESIGNATION_INCREMENTAL_REQUESTS_DEV.sql)
+  reuses the FULL view's eligible CREATE requests, identities, fingerprint
+  and final-state body unchanged. Other mapped Funds remain visible for
+  review. A unique valid captured XREF can classify `PATCH_HELD` with
+  `BASELINE_REQUIRED`; it does not imply that the source changed.
+- Missing, reused or conflicting identities and unfinished FULL reservations
+  remain `IDENTITY_REVIEW`. Known extract records without an approved XREF
+  are not adopted for PATCH. Prior attempts without capture require
+  reconciliation. Other uncaptured but non-ready sources are `CREATE_HELD`.
+- All held rows have `DISPATCH_ALLOWED = false`, NULL executable body,
+  final-state body and fingerprints. The existing mapped payload appears
+  only as `DRAFT_REQUEST_BODY`, not an approved update body. No `NO_CHANGE`
+  or source-change detection is claimed.
+- New [incremental pipeline](<ADF Pipeline/Dynamics/PL_D365_DESIGNATION_INCREMENTAL_DEV.json>)
+  selects only dispatchable CREATE requests with complete bodies/fingerprint.
+  Both `AllowDevCreate` and `AllowCreateOnly` default to false. Default ten,
+  a chosen positive count or `0 = ALL`, range controls, conditional creation,
+  capture, final-state application and failure-stop behaviour follow FULL.
+  Final-state PATCH applies only to a target created in this run; there is
+  no branch executing updates to existing captured records.
+- Reuse the unchanged FULL reservation/capture/completion procedures, ledger
+  and XREF. No new table, procedure, shared-dispatcher edit or schedule.
+  Use one writer across FULL, incremental, shared and recovery routes.
+- Later deployment, if approved, needs the new view/grant first, then the
+  new ADF definition. Do not enable or run the draft now. Reliable baseline/
+  change detection, approved update fields and null-clearing rules, update
+  outcome tracking and retry/reconciliation handling remain future work.
+
+Local checks passed: 23 activity scopes/references, both enforced disabled
+gates, native Booleans and 43 balanced expressions. Seventeen unchanged leaf
+activities and all count/range/loop controls match FULL. Both request branches
+have 20 columns; held bodies/fingerprints are NULL. Nine local dispatch-filter
+fixtures passed, including a PATCH row with an allowed flag still being
+excluded. These are static/portable-predicate checks, not Snowflake source
+classification or ADF runtime tests. SHA256 confirmed all four FULL SQL/JSON
+definitions unchanged. No deployment, execution, additional checks requested
+from the user or commits.
 
 ## Transaction preparation
 
