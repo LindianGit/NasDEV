@@ -1,0 +1,262 @@
+{
+  "name": "PL_D365_PACKAGE_INCREMENTAL_DEV",
+  "properties": {
+    "description": "DEV Package incremental creates and tracked updates. Both gates default off. One Package writer across all pipelines; no retries.",
+    "concurrency": 1,
+    "activities": [
+      {
+        "name": "SCR_ValidateContext", "type": "Script", "dependsOn": [],
+        "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+        "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+        "typeProperties": {
+          "scripts": [{ "type": "NonQuery", "text": {
+            "value": "EXECUTE IMMEDIATE $$ DECLARE V_METADATA NUMBER; GATES_DISABLED EXCEPTION (-20001, 'Package incremental create and update gates must both be enabled.'); INVALID_SELECTION EXCEPTION (-20002, 'Record count must be zero for ALL or a positive integer.'); INVALID_METADATA EXCEPTION (-20003, 'Expected exactly one DEV endpoint metadata row.'); BEGIN IF (@{if(and(equals(pipeline().parameters.AllowDevCreate, true), equals(pipeline().parameters.AllowDevUpdate, true)), '1', '0')} <> 1) THEN RAISE GATES_DISABLED; END IF; IF (@{if(greaterOrEquals(pipeline().parameters.TestRowsPerCombo, 0), '1', '0')} <> 1) THEN RAISE INVALID_SELECTION; END IF; SELECT COUNT(*) INTO :V_METADATA FROM AUDIT_DB.CONFIG.PIPELINE_METADATA WHERE PIPELINE_ID = 'D365_WRITEBACK' AND SOURCE_INSTANCE = 'SNOWFLAKE_DEV' AND ENTITY_ID = 'CAMPAIGN' AND API_BASE_URL = 'https://nasdatamig.crm11.dynamics.com/api/data/v9.2'; IF (V_METADATA <> 1) THEN RAISE INVALID_METADATA; END IF; END; $$;",
+            "type": "Expression"
+          }}],
+          "scriptBlockExecutionTimeout": "00:05:00"
+        }
+      },
+      {
+        "name": "UNTIL_SelectedRowsFinished", "type": "Until",
+        "dependsOn": [{ "activity": "SCR_ValidateContext", "dependencyConditions": ["Succeeded"] }],
+        "typeProperties": {
+          "expression": { "value": "@or(variables('Done'), and(greater(pipeline().parameters.TestRowsPerCombo, 0), greaterOrEquals(int(variables('ProcessedRows')), pipeline().parameters.TestRowsPerCombo)))", "type": "Expression" },
+          "timeout": "7.00:00:00",
+          "activities": [
+            {
+              "name": "LKP_Next", "type": "Lookup", "dependsOn": [],
+              "policy": { "timeout": "0.00:10:00", "retry": 0, "secureInput": true, "secureOutput": true },
+              "typeProperties": {
+                "source": {
+                  "type": "SnowflakeV2Source",
+                  "query": { "value": "SELECT RE_PACKAGE_ID, TARGET_GUID, APPEAL_D365_ID, CAMPAIGN_D365_ID, REQUEST_ACTION, REQUEST_URL, REQUEST_BODY, PAYLOAD_MD5 FROM INTEGRATION_DB.DYNAMICS.VW_D365_PACKAGE_INCREMENTAL_REQUESTS_DEV WHERE DISPATCH_ALLOWED AND RE_PACKAGE_ID > 0 ORDER BY RE_PACKAGE_ID LIMIT 1", "type": "Expression" },
+                  "exportSettings": { "type": "SnowflakeExportCopyCommand" },
+                  "treatDecimalAsString": true
+                },
+                "dataset": { "referenceName": "DS_Snowflake_Metadata", "type": "DatasetReference" },
+                "firstRowOnly": false
+              }
+            },
+            {
+              "name": "IF_HasRequest", "type": "IfCondition",
+              "dependsOn": [{ "activity": "LKP_Next", "dependencyConditions": ["Succeeded"] }],
+              "typeProperties": {
+                "expression": { "value": "@greater(length(activity('LKP_Next').output.value), 0)", "type": "Expression" },
+                "ifFalseActivities": [{
+                  "name": "SET_NoMoreRows", "type": "SetVariable", "dependsOn": [],
+                  "typeProperties": { "variableName": "Done", "value": true }
+                }],
+                "ifTrueActivities": [{
+                  "name": "SET_Action", "type": "SetVariable", "dependsOn": [],
+                  "typeProperties": { "variableName": "Action", "value": { "value": "@first(activity('LKP_Next').output.value).REQUEST_ACTION", "type": "Expression" } }
+                }]
+              }
+            },
+            {
+              "name": "IF_Create", "type": "IfCondition",
+              "dependsOn": [{ "activity": "IF_HasRequest", "dependencyConditions": ["Succeeded"] }],
+              "typeProperties": {
+                "expression": { "value": "@and(not(variables('Done')), equals(variables('Action'), 'CREATE'))", "type": "Expression" },
+                "ifTrueActivities": [
+                  {
+                    "name": "EP_CreatePackage", "type": "ExecutePipeline", "dependsOn": [],
+                    "typeProperties": {
+                      "pipeline": { "referenceName": "PL_D365_DISPATCHREQUESTS", "type": "PipelineReference" },
+                      "waitOnCompletion": true,
+                      "parameters": {
+                        "PipelineId": "D365_PACKAGE_FULL_DEV", "SourceInstance": "SNOWFLAKE_DEV",
+                        "EntityId": "PACKAGE", "TestRowsPerCombo": 1,
+                        "PackageSourceId": { "value": "@int(first(activity('LKP_Next').output.value).RE_PACKAGE_ID)", "type": "Expression" },
+                        "AppealSourceId": 0, "AllowCampaignFullLoad": false
+                      }
+                    }
+                  },
+                  {
+                    "name": "SCR_VerifyCreate", "type": "Script",
+                    "dependsOn": [{ "activity": "EP_CreatePackage", "dependencyConditions": ["Succeeded"] }],
+                    "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                    "typeProperties": {
+                      "scripts": [{ "type": "NonQuery", "text": {
+                        "value": "EXECUTE IMMEDIATE $$ DECLARE V_TRACKING NUMBER; V_XREF NUMBER; V_MATCH NUMBER; V_GUID_USAGE NUMBER; CAPTURE_MISMATCH EXCEPTION (-20001, 'Package create tracking or XREF mismatch; reconcile before retrying.'); BEGIN SELECT COUNT(*) INTO :V_TRACKING FROM MDM_DB.GOLD.PACKAGE_FULL_TRACKING_DEV WHERE RE_PACKAGE_ID = @{first(activity('LKP_Next').output.value).RE_PACKAGE_ID} AND LOWER(TRIM(D365_GUID)) = LOWER('@{first(activity('LKP_Next').output.value).TARGET_GUID}') AND RUN_ID = LOWER('@{activity('EP_CreatePackage').output.pipelineRunId}') AND STATUS = 'CREATED'; SELECT COUNT(*), COUNT_IF(LOWER(TRIM(SOURCE_RECORD_ID)) = LOWER('@{first(activity('LKP_Next').output.value).TARGET_GUID}') AND LINKED_BY = 'PACKAGE_FULL_DEV') INTO :V_XREF, :V_MATCH FROM MDM_DB.GOLD.XREF WHERE SOURCE_SYSTEM = 'DYNAMICS' AND GOLDEN_RECORD_ID = 'PACKAGE:@{first(activity('LKP_Next').output.value).RE_PACKAGE_ID}'; SELECT COUNT(*) INTO :V_GUID_USAGE FROM MDM_DB.GOLD.XREF WHERE SOURCE_SYSTEM = 'DYNAMICS' AND GOLDEN_RECORD_ID LIKE 'PACKAGE:%' AND LOWER(TRIM(SOURCE_RECORD_ID)) = LOWER('@{first(activity('LKP_Next').output.value).TARGET_GUID}'); IF (V_TRACKING <> 1 OR V_XREF <> 1 OR COALESCE(V_MATCH, 0) <> 1 OR V_GUID_USAGE <> 1) THEN RAISE CAPTURE_MISMATCH; END IF; END; $$;",
+                        "type": "Expression"
+                      }}],
+                      "scriptBlockExecutionTimeout": "00:05:00"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "name": "IF_Update", "type": "IfCondition",
+              "dependsOn": [{ "activity": "IF_Create", "dependencyConditions": ["Succeeded"] }],
+              "typeProperties": {
+                "expression": { "value": "@and(not(variables('Done')), equals(variables('Action'), 'UPDATE'))", "type": "Expression" },
+                "ifTrueActivities": [
+                  {
+                    "name": "WEB_Campaign", "type": "WebActivity", "dependsOn": [],
+                    "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "typeProperties": {
+                      "method": "GET", "headers": { "Accept": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0" },
+                      "url": { "value": "@concat('https://nasdatamig.crm11.dynamics.com/api/data/v9.2/campaigns(', first(activity('LKP_Next').output.value).CAMPAIGN_D365_ID, ')?$select=campaignid')", "type": "Expression" },
+                      "authentication": { "resource": "https://nasdatamig.crm11.dynamics.com", "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" } }
+                    }
+                  },
+                  {
+                    "name": "WEB_Appeal", "type": "WebActivity", "dependsOn": [],
+                    "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "typeProperties": {
+                      "method": "GET", "headers": { "Accept": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0" },
+                      "url": { "value": "@concat('https://nasdatamig.crm11.dynamics.com/api/data/v9.2/msnfp_appeals(', first(activity('LKP_Next').output.value).APPEAL_D365_ID, ')?$select=msnfp_appealid,_msnfp_campaignid_value')", "type": "Expression" },
+                      "authentication": { "resource": "https://nasdatamig.crm11.dynamics.com", "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" } }
+                    }
+                  },
+                  {
+                    "name": "WEB_Target", "type": "WebActivity", "dependsOn": [],
+                    "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "typeProperties": {
+                      "method": "GET", "headers": { "Accept": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0" },
+                      "url": { "value": "@concat(first(activity('LKP_Next').output.value).REQUEST_URL, '?$select=msnfp_packageid,mha_sourceid')", "type": "Expression" },
+                      "authentication": { "resource": "https://nasdatamig.crm11.dynamics.com", "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" } }
+                    }
+                  },
+                  {
+                    "name": "WEB_Duplicates", "type": "WebActivity", "dependsOn": [],
+                    "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "typeProperties": {
+                      "method": "GET", "headers": { "Accept": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0" },
+                      "url": { "value": "@concat('https://nasdatamig.crm11.dynamics.com/api/data/v9.2/msnfp_packages?$select=msnfp_packageid&$top=2&$filter=', uriComponent(concat('mha_sourceid eq ''', string(first(activity('LKP_Next').output.value).RE_PACKAGE_ID), ''' or msnfp_packageid eq ', first(activity('LKP_Next').output.value).TARGET_GUID)))", "type": "Expression" },
+                      "authentication": { "resource": "https://nasdatamig.crm11.dynamics.com", "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" } }
+                    }
+                  },
+                  {
+                    "name": "SCR_ValidateLive", "type": "Script",
+                    "dependsOn": [
+                      { "activity": "WEB_Campaign", "dependencyConditions": ["Succeeded"] },
+                      { "activity": "WEB_Appeal", "dependencyConditions": ["Succeeded"] },
+                      { "activity": "WEB_Target", "dependencyConditions": ["Succeeded"] },
+                      { "activity": "WEB_Duplicates", "dependencyConditions": ["Succeeded"] }
+                    ],
+                    "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                    "typeProperties": {
+                      "scripts": [{ "type": "NonQuery", "text": {
+                        "value": "EXECUTE IMMEDIATE $$ DECLARE V_CAMPAIGN VARIANT DEFAULT TRY_PARSE_JSON(BASE64_DECODE_STRING('@{base64(string(activity('WEB_Campaign').output))}')); V_APPEAL VARIANT DEFAULT TRY_PARSE_JSON(BASE64_DECODE_STRING('@{base64(string(activity('WEB_Appeal').output))}')); V_TARGET VARIANT DEFAULT TRY_PARSE_JSON(BASE64_DECODE_STRING('@{base64(string(activity('WEB_Target').output))}')); V_MATCHES VARIANT DEFAULT TRY_PARSE_JSON(BASE64_DECODE_STRING('@{base64(string(activity('WEB_Duplicates').output))}')); LIVE_CONFLICT EXCEPTION (-20001, 'Package update identity, ETag, duplicate check or live parents are invalid; reconcile.'); BEGIN IF (COALESCE(LOWER(GET(V_CAMPAIGN, 'campaignid')::VARCHAR), '') <> LOWER('@{first(activity('LKP_Next').output.value).CAMPAIGN_D365_ID}') OR COALESCE(LOWER(GET(V_APPEAL, 'msnfp_appealid')::VARCHAR), '') <> LOWER('@{first(activity('LKP_Next').output.value).APPEAL_D365_ID}') OR COALESCE(LOWER(GET(V_APPEAL, '_msnfp_campaignid_value')::VARCHAR), '') <> LOWER('@{first(activity('LKP_Next').output.value).CAMPAIGN_D365_ID}') OR COALESCE(LOWER(GET(V_TARGET, 'msnfp_packageid')::VARCHAR), '') <> LOWER('@{first(activity('LKP_Next').output.value).TARGET_GUID}') OR COALESCE(GET(V_TARGET, 'mha_sourceid')::VARCHAR, '') <> '@{first(activity('LKP_Next').output.value).RE_PACKAGE_ID}' OR NULLIF(GET(V_TARGET, '@odata.etag')::VARCHAR, '') IS NULL OR COALESCE(TYPEOF(GET(V_MATCHES, 'value')), 'MISSING') <> 'ARRAY' OR COALESCE(ARRAY_SIZE(GET(V_MATCHES, 'value')), -1) <> 1 OR GET(V_MATCHES, '@odata.nextLink') IS NOT NULL OR COALESCE(LOWER(GET(GET(GET(V_MATCHES, 'value'), 0), 'msnfp_packageid')::VARCHAR), '') <> LOWER('@{first(activity('LKP_Next').output.value).TARGET_GUID}')) THEN RAISE LIVE_CONFLICT; END IF; END; $$;",
+                        "type": "Expression"
+                      }}],
+                      "scriptBlockExecutionTimeout": "00:05:00"
+                    }
+                  },
+                  {
+                    "name": "SCR_ReserveUpdate", "type": "Script",
+                    "dependsOn": [{ "activity": "SCR_ValidateLive", "dependencyConditions": ["Succeeded"] }],
+                    "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                    "typeProperties": {
+                      "scripts": [{ "type": "NonQuery", "text": { "value": "CALL MDM_DB.GOLD.SP_START_PACKAGE_UPDATE_DEV(@{first(activity('LKP_Next').output.value).RE_PACKAGE_ID}, '@{first(activity('LKP_Next').output.value).TARGET_GUID}', '@{first(activity('LKP_Next').output.value).PAYLOAD_MD5}', '@{pipeline().RunId}');", "type": "Expression" }}],
+                      "scriptBlockExecutionTimeout": "00:05:00"
+                    }
+                  },
+                  {
+                    "name": "WEB_Update", "type": "WebActivity",
+                    "dependsOn": [{ "activity": "SCR_ReserveUpdate", "dependencyConditions": ["Succeeded"] }],
+                    "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "typeProperties": {
+                      "method": "PATCH",
+                      "headers": {
+                        "Accept": "application/json", "Content-Type": "application/json",
+                        "OData-MaxVersion": "4.0", "OData-Version": "4.0", "Prefer": "return=representation",
+                        "If-Match": "@activity('WEB_Target').output['@odata.etag']"
+                      },
+                      "url": { "value": "@concat(first(activity('LKP_Next').output.value).REQUEST_URL, '?$select=msnfp_packageid,msnfp_identifier,mhnas_packagecode,_msnfp_appealid_value,_msnfp_campaignid_value,mha_sourceid')", "type": "Expression" },
+                      "body": { "value": "@first(activity('LKP_Next').output.value).REQUEST_BODY", "type": "Expression" },
+                      "authentication": { "resource": "https://nasdatamig.crm11.dynamics.com", "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" } }
+                    }
+                  },
+                  {
+                    "name": "SCR_VerifyUpdate", "type": "Script",
+                    "dependsOn": [{ "activity": "WEB_Update", "dependencyConditions": ["Succeeded"] }],
+                    "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                    "typeProperties": {
+                      "scripts": [{ "type": "NonQuery", "text": {
+                        "value": "EXECUTE IMMEDIATE $$ DECLARE V_RESPONSE VARIANT DEFAULT TRY_PARSE_JSON(BASE64_DECODE_STRING('@{base64(string(activity('WEB_Update').output))}')); V_BODY VARIANT DEFAULT TRY_PARSE_JSON(BASE64_DECODE_STRING('@{base64(string(first(activity('LKP_Next').output.value).REQUEST_BODY))}')); UPDATE_MISMATCH EXCEPTION (-20001, 'Package update response missing or mismatched; reconcile before retrying.'); BEGIN IF (COALESCE(LOWER(GET(V_RESPONSE, 'msnfp_packageid')::VARCHAR), '') <> LOWER('@{first(activity('LKP_Next').output.value).TARGET_GUID}') OR COALESCE(GET(V_RESPONSE, 'mha_sourceid')::VARCHAR, '') <> '@{first(activity('LKP_Next').output.value).RE_PACKAGE_ID}' OR GET(V_RESPONSE, 'msnfp_identifier')::VARCHAR IS DISTINCT FROM GET(V_BODY, 'msnfp_identifier')::VARCHAR OR GET(V_RESPONSE, 'mhnas_packagecode')::VARCHAR IS DISTINCT FROM GET(V_BODY, 'mhnas_packagecode')::VARCHAR OR COALESCE(LOWER(GET(V_RESPONSE, '_msnfp_appealid_value')::VARCHAR), '') <> LOWER('@{first(activity('LKP_Next').output.value).APPEAL_D365_ID}') OR COALESCE(LOWER(GET(V_RESPONSE, '_msnfp_campaignid_value')::VARCHAR), '') <> LOWER('@{first(activity('LKP_Next').output.value).CAMPAIGN_D365_ID}')) THEN RAISE UPDATE_MISMATCH; END IF; END; $$;",
+                        "type": "Expression"
+                      }}],
+                      "scriptBlockExecutionTimeout": "00:05:00"
+                    }
+                  },
+                  {
+                    "name": "SCR_CaptureUpdate", "type": "Script",
+                    "dependsOn": [{ "activity": "SCR_VerifyUpdate", "dependencyConditions": ["Succeeded"] }],
+                    "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                    "typeProperties": {
+                      "scripts": [{ "type": "NonQuery", "text": { "value": "CALL MDM_DB.GOLD.SP_CAPTURE_PACKAGE_UPDATE_DEV(@{first(activity('LKP_Next').output.value).RE_PACKAGE_ID}, '@{first(activity('LKP_Next').output.value).TARGET_GUID}', '@{first(activity('LKP_Next').output.value).PAYLOAD_MD5}', '@{pipeline().RunId}');", "type": "Expression" }}],
+                      "scriptBlockExecutionTimeout": "00:05:00"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "name": "IF_CountCompleted", "type": "IfCondition",
+              "dependsOn": [{ "activity": "IF_Update", "dependencyConditions": ["Succeeded"] }],
+              "typeProperties": {
+                "expression": { "value": "@not(variables('Done'))", "type": "Expression" },
+                "ifTrueActivities": [
+                  { "name": "SET_NextCount", "type": "SetVariable", "dependsOn": [], "typeProperties": { "variableName": "NextCount", "value": { "value": "@string(add(int(variables('ProcessedRows')), 1))", "type": "Expression" } } },
+                  { "name": "SET_ProcessedRows", "type": "SetVariable", "dependsOn": [{ "activity": "SET_NextCount", "dependencyConditions": ["Succeeded"] }], "typeProperties": { "variableName": "ProcessedRows", "value": { "value": "@variables('NextCount')", "type": "Expression" } } }
+                ]
+              }
+            },
+            { "name": "SET_LookupFailed", "type": "SetVariable", "dependsOn": [{ "activity": "LKP_Next", "dependencyConditions": ["Failed"] }], "typeProperties": { "variableName": "Failed", "value": true } },
+            { "name": "SET_StopLookupFailure", "type": "SetVariable", "dependsOn": [{ "activity": "SET_LookupFailed", "dependencyConditions": ["Succeeded"] }], "typeProperties": { "variableName": "Done", "value": true } },
+            { "name": "SET_RequestFailed", "type": "SetVariable", "dependsOn": [{ "activity": "IF_HasRequest", "dependencyConditions": ["Failed"] }], "typeProperties": { "variableName": "Failed", "value": true } },
+            { "name": "SET_StopRequestFailure", "type": "SetVariable", "dependsOn": [{ "activity": "SET_RequestFailed", "dependencyConditions": ["Succeeded"] }], "typeProperties": { "variableName": "Done", "value": true } },
+            { "name": "SET_CreateFailed", "type": "SetVariable", "dependsOn": [{ "activity": "IF_Create", "dependencyConditions": ["Failed"] }], "typeProperties": { "variableName": "Failed", "value": true } },
+            { "name": "SET_StopCreateFailure", "type": "SetVariable", "dependsOn": [{ "activity": "SET_CreateFailed", "dependencyConditions": ["Succeeded"] }], "typeProperties": { "variableName": "Done", "value": true } },
+            { "name": "SET_UpdateFailed", "type": "SetVariable", "dependsOn": [{ "activity": "IF_Update", "dependencyConditions": ["Failed"] }], "typeProperties": { "variableName": "Failed", "value": true } },
+            { "name": "SET_StopUpdateFailure", "type": "SetVariable", "dependsOn": [{ "activity": "SET_UpdateFailed", "dependencyConditions": ["Succeeded"] }], "typeProperties": { "variableName": "Done", "value": true } },
+            { "name": "SET_CountFailed", "type": "SetVariable", "dependsOn": [{ "activity": "IF_CountCompleted", "dependencyConditions": ["Failed"] }], "typeProperties": { "variableName": "Failed", "value": true } },
+            { "name": "SET_StopCountFailure", "type": "SetVariable", "dependsOn": [{ "activity": "SET_CountFailed", "dependencyConditions": ["Succeeded"] }], "typeProperties": { "variableName": "Done", "value": true } }
+          ]
+        }
+      },
+      {
+        "name": "IF_RunFailed", "type": "IfCondition",
+        "dependsOn": [{ "activity": "UNTIL_SelectedRowsFinished", "dependencyConditions": ["Succeeded"] }],
+        "typeProperties": {
+          "expression": { "value": "@variables('Failed')", "type": "Expression" },
+          "ifTrueActivities": [{
+            "name": "FAIL_Run", "type": "Fail", "dependsOn": [],
+            "typeProperties": { "message": "Package incremental stopped. Inspect the failed activity and reconcile Dynamics, FULL tracking, update tracking and XREF before retrying. Never clear tracking.", "errorCode": "PACKAGE_INCREMENTAL_FAILED" }
+          }],
+          "ifFalseActivities": [{
+            "name": "SCR_RunSummary", "type": "Script", "dependsOn": [],
+            "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": false },
+            "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+            "typeProperties": {
+              "scripts": [{ "type": "Query", "text": { "value": "SELECT '@{pipeline().RunId}' AS RUN_ID, @{pipeline().parameters.TestRowsPerCombo} AS REQUESTED_ROWS_ZERO_MEANS_ALL, @{variables('ProcessedRows')} AS CREATED_OR_UPDATED_ROWS, COALESCE(COUNT_IF(STATUS = 'APPLIED'), 0) AS UPDATED_ROWS FROM MDM_DB.GOLD.PACKAGE_UPDATE_TRACKING_DEV WHERE RUN_ID = LOWER('@{pipeline().RunId}');", "type": "Expression" }}],
+              "scriptBlockExecutionTimeout": "00:05:00"
+            }
+          }]
+        }
+      }
+    ],
+    "parameters": {
+      "TestRowsPerCombo": { "type": "int", "defaultValue": 10 },
+      "AllowDevCreate": { "type": "bool", "defaultValue": false },
+      "AllowDevUpdate": { "type": "bool", "defaultValue": false }
+    },
+    "variables": {
+      "ProcessedRows": { "type": "String", "defaultValue": "0" },
+      "NextCount": { "type": "String", "defaultValue": "0" },
+      "Action": { "type": "String", "defaultValue": "" },
+      "Done": { "type": "Boolean", "defaultValue": false },
+      "Failed": { "type": "Boolean", "defaultValue": false }
+    },
+    "folder": { "name": "Dynamics" },
+    "annotations": []
+  }
+}

@@ -1,6 +1,188 @@
-# Package DEV pilot handover
+# Package DEV handover
 
 ## Status and scope
+
+### Current status: agreed partial FULL complete
+
+The user accepted the DEV partial FULL load and confirmed that records
+appeared in Dynamics. The later partial run's exact count and run ID were not
+supplied. This completes the agreed partial-FULL milestone, not a full
+population load or a full-volume performance test.
+
+The user reported completing the DEV application steps for the incremental
+SQL and ADF pipeline below. ADF publication is not confirmed. The user
+explicitly deferred incremental testing: neither incremental creates nor
+existing-record updates have been demonstrated. No incremental run is
+required to close this handover.
+
+### Incremental create and update: prepared, not tested
+
+The user confirmed that incremental processing may update **Name, Package
+Code, Appeal and Campaign**. Hold a record if an approved source value or
+required parent is blank or invalid; never clear Dynamics for a blank.
+
+The user reported completing the following DEV application steps. These are
+retained for reference, not instructions to recreate the journal:
+
+1. [Package update journal](MDM_DB/GOLD/Tables/PACKAGE_UPDATE_TRACKING_DEV.sql)
+   **once**. Never replace or clear this table.
+2. [Updated FULL preview](INTEGRATION_DB/DYNAMICS/Views/VW_D365_PACKAGE_FULL_PREVIEW_DEV.sql),
+   which adds a separate update hold reason without changing create eligibility.
+3. [Incremental requests](INTEGRATION_DB/DYNAMICS/Views/VW_D365_PACKAGE_INCREMENTAL_REQUESTS_DEV.sql).
+4. [Update tracking procedures](MDM_DB/GOLD/Procedures/SP_PACKAGE_UPDATE_TRACKING_DEV.sql).
+5. [Incremental pipeline](<ADF Pipeline/Dynamics/PL_D365_PACKAGE_INCREMENTAL_DEV.json>)
+   in ADF DEV. Both `AllowDevCreate` and `AllowDevUpdate` default to false.
+   The count defaults to 10, a positive number limits completed records, and
+   0 selects all currently eligible records, subject to the seven-day timeout.
+
+Creates reuse the proven single-record dispatcher and its capture checks.
+Updates are limited to records with a consistent captured FULL tracking row
+and XREF. The FULL create payload fingerprint is the initial baseline; after
+a confirmed update, the journal stores the new applied fingerprint. Existing
+records without that baseline remain held. Source changes are detected by
+comparing fingerprints; a captured ID alone is not change detection.
+
+Updates check the live record, duplicate source identity, Appeal and Campaign
+relationship. A live ETag is required for the conditional PATCH, and the
+returned fields must match before the journal advances. A failed or uncertain
+update remains `STARTED`: stop and reconcile the same Dynamics record, update
+journal, FULL ledger and XREF before any retry. Never clear tracking. Run only
+one Package writer across FULL, incremental and the original dispatcher.
+This preparation is not proof of a successful incremental create or update.
+The user deferred testing; a future test requires their approval.
+
+The user confirmed that Package 80, **Inca 2009 Trek**, appeared in Dynamics
+after the one-record expanded FULL test, and accepted a subsequent partial
+load. The one-record controller run `a0852b85-7866-43a8-8be0-d1f9c1e2c4c5`
+reported one created and captured. Package 80's ledger recorded Dynamics ID
+`96efc1fb-24f5-5de5-8f87-fedbb2f44a92` and run ID
+`194f485b-8e2a-4ffb-ae90-e949670aa6bd`. The exact count and run ID from the
+later partial run were not supplied.
+
+### Expanded FULL and incremental preparation
+
+Original preparation and deployment notes:
+
+1. The original incremental review view did not dispatch records. The
+   prepared incremental design above replaces it.
+2. The user ran the [expanded FULL controller](<ADF Pipeline/Dynamics/PL_D365_PACKAGE_FULL_DEV.json>)
+   in ADF DEV. It calls the existing dispatcher once per eligible Package;
+   no dispatcher update or replacement of existing tracking objects is
+   required. `AllowDevCreate` defaults to `false`. Set it to `true` only for
+   an approved DEV run. `TestRowsPerCombo` defaults to 10; a positive number
+   is the maximum to create, and 0 selects all currently eligible rows.
+   The sequential loop has a seven-day timeout; a timeout fails the run and
+   requires reconciliation, not a claim that ALL completed.
+3. For any future approved partial run, inspect its child runs and
+   `SCR_RunSummary`, and confirm the captured records. Only count a Package
+   after its child run's `CREATED` ledger row and unique matching XREF are
+   verified. Ledger `RUN_ID` is the **child dispatcher run ID**, not the
+   controller run ID. The controller's count is per-run activity output, not
+   an independently persisted controller ledger.
+
+Run only one Package writer at a time, including the original single-record
+route. The controller cannot enforce concurrency against other pipelines or
+manual execution. Missing parents and other preview holds remain excluded;
+review the preview for their reasons. The controller also excludes
+non-positive Package IDs because the proven tracking procedure rejects them.
+It stops at the first failure or uncertain result. Reconcile Dynamics,
+tracking, XREF and the child run before restarting; never clear the ledger or
+blindly retry an uncertain create. The existing successful Package 79 does
+not need to be rerun. A successful small run is not evidence that the full
+population or incremental updates are complete.
+
+Both mapping workbooks were consulted. The WIP workbook maps Package Name to
+Description, while the new workbook lists Package_ID; the user confirmed
+**Description**, matching the proven pilot. Estimated Revenue and Number
+Solicited remain omitted pending their previously identified rules/target
+confirmation. The payload and existing single-record route are unchanged.
+
+## Full Package field mapping
+
+Source: RE extract `RAW.RAISERS_EDGE.VW_ODS_T_PACKAGES`, with parent IDs
+resolved through the Appeal/Campaign views and captured identities. The
+WIP workbook's RE source columns are blank; the RE fields below describe the
+implemented route, not a claim that the workbook populated those columns.
+`Should map` is the WIP **Required field for migration/sync** flag, not a
+Dynamics API requirement. `Mapped` describes the FULL request, not whether
+Dynamics supplies a default or whether every record has been verified.
+
+| RE / Snowflake source | Dynamics field | Should map (WIP) | Mapped in FULL |
+|---|---|---|---|
+| No RE mapping | Created By `createdby` | N | No |
+| No RE mapping | Created On `createdon` | N | No |
+| No RE mapping | Created By Delegate `createdonbehalfby` | N | No |
+| No agreed source | Exchange Rate `exchangerate` | N | No |
+| No RE mapping | Import Sequence Number `importsequencenumber` | N | No |
+| No agreed RE rule | Eligible for Gift Aid `mha_eligibleforgiftaid` | N | No |
+| Static `Raisers Edge` | Source `mha_source` | Y | Yes |
+| Package `ID` | Source ID `mha_sourceid` | Y | Yes |
+| No agreed RE mapping | Package Revenue `mhnas_packagerevenue` | N | No |
+| No RE mapping | Modified By `modifiedby` | N | No |
+| No RE mapping | Modified On `modifiedon` | N | No |
+| No RE mapping | Modified By Delegate `modifiedonbehalfby` | N | No |
+| Package `APPEALID`, resolved to captured Dynamics Appeal | Appeal `msnfp_appealid` | Y | Yes, lookup |
+| Campaign derived from the Appeal, resolved to Dynamics | Campaign `msnfp_campaignid` | Y | Yes, lookup |
+| No agreed RE mapping | Transactions `msnfp_count_transactions` | N | No |
+| RE `GOAL` available; source/currency rule unconfirmed | Estimated Revenue `msnfp_expectedrevenue` | Y | No |
+| Package `NUMBERSOLICITED`; target availability unconfirmed | Number Solicited `mhnas_numbersolicited` | Y | No |
+| Package `PACKAGEREF` | Package Code `mhnas_packagecode` | Y | Yes |
+| Package `DESCRIPTION` | Name `msnfp_identifier` | Y | Yes |
+| Deterministic GUID from RE Package ID; captured in XREF | Package ID `msnfp_packageid` | Y | Yes, generated |
+| No agreed RE mapping | Actual Revenue `msnfp_sum_total` | N | No |
+| No RE mapping | Record Created On `overriddencreatedon` | N | No |
+| No agreed explicit owner mapping | Owner `ownerid` | N | No |
+| No RE mapping | Owning Business Unit `owningbusinessunit` | N | No |
+| No RE mapping | Owning Team `owningteam` | N | No |
+| No RE mapping | Owning User `owninguser` | N | No |
+| No RE status mapping | Status `statecode` | N | No |
+| No RE status mapping | Status Reason `statuscode` | N | No |
+| No RE mapping | Time Zone Rule Version `timezoneruleversionnumber` | N | No |
+| No agreed currency mapping | Currency `transactioncurrencyid` | N | No |
+| No RE mapping | UTC Conversion Time Zone Code `utcconversiontimezonecode` | N | No |
+| No RE mapping | Version Number `versionnumber` | N | No |
+
+The new workbook also lists the fields below, which have **no corresponding
+WIP Package migration flag**. Its `Custom Attribute` True/False values are not
+migration Y/N flags. None is sent in the FULL request.
+
+| RE / Snowflake source | Dynamics field | Should map (WIP) | Mapped in FULL |
+|---|---|---|---|
+| No RE mapping | `createdbyname` | No flag | No |
+| No RE mapping | `createdbyyominame` | No flag | No |
+| No RE mapping | `createdonbehalfbyname` | No flag | No |
+| No RE mapping | `createdonbehalfbyyominame` | No flag | No |
+| No RE mapping | `mha_eligibleforgiftaidname` | No flag | No |
+| No RE mapping | `mhnas_packagerevenue_base` | No flag | No |
+| No RE mapping | `mhnas_packagerevenue_date` | No flag | No |
+| No RE mapping | `mhnas_packagerevenue_state` | No flag | No |
+| No RE mapping | `modifiedbyname` | No flag | No |
+| No RE mapping | `modifiedbyyominame` | No flag | No |
+| No RE mapping | `modifiedonbehalfbyname` | No flag | No |
+| No RE mapping | `modifiedonbehalfbyyominame` | No flag | No |
+| No RE mapping | `msnfp_appealidname` | No flag | No |
+| No RE mapping | `msnfp_campaignidname` | No flag | No |
+| No RE mapping | `msnfp_expectedrevenue_base` | No flag | No |
+| No RE mapping | `msnfp_sum_total_base` | No flag | No |
+| No RE mapping | `owneridname` | No flag | No |
+| No RE mapping | `owneridtype` | No flag | No |
+| No RE mapping | `owneridyominame` | No flag | No |
+| No RE mapping | `owningbusinessunitname` | No flag | No |
+| No RE mapping | `statecodename` | No flag | No |
+| No RE mapping | `statuscodename` | No flag | No |
+| No RE mapping | `transactioncurrencyidname` | No flag | No |
+
+The WIP lists `mhnas_packagecode` and `mhnas_numbersolicited`; neither
+appears in the newer Package metadata list. This does not establish that the
+live fields are absent. Package Code was sent successfully in the pilot;
+Number Solicited remains omitted. For Name, the WIP lists Description and
+the new workbook lists Package_ID; the user confirmed **Description**.
+Estimated Revenue and Number Solicited remain accepted omissions for the
+partial load.
+
+The incremental update payload contains Name, Package Code, Appeal and
+Campaign only. It has not been tested; the source and Package GUID are
+identity fields and are not rewritten on updates.
 
 ### Full-load preparation: 11 December 2026
 
@@ -22,9 +204,10 @@ Repeated Package codes across Appeals are not treated as unique identities.
 Estimated Revenue and Number Solicited remain omitted from the draft, as in
 the pilot; the source values are shown separately for review. In particular,
 RE `NUMBERSOLICITED` is available, so its omission reflects unresolved target
-availability, not a missing source. Any future dispatch requires confirmation
-of these omissions and safe DEV execution. Future mapping insertion points
-and an illustrative example are documented inside the preview.
+availability, not a missing source. The user accepted these omissions for
+the partial load; they do not need to be reconfirmed for the same scope.
+Future mapping insertion points and an illustrative example are documented
+inside the preview.
 
 ### Targeted tracked Package route
 
@@ -255,6 +438,11 @@ implications.
 
 ## Business questions for a full load
 
+These are historical questions for a future full-population decision. The
+user has since confirmed Description for Package Name, the four incremental
+update fields, and holding blank values. The accepted partial-FULL milestone
+does not depend on reopening these questions.
+
 1. **Scope and source:** Are RE Packages in scope despite the workbook
    listing FS rather than RE source fields? Which historical, active and
    ended Packages should be included?
@@ -288,24 +476,17 @@ implications.
     and what source, target and sample checks are needed before a full load
     is accepted?
 
-## Work before a full load
+## Future work when requested
 
-1. Resolve the questions above and confirm the authoritative workbook and
-   target metadata. Re-profile the current source, parent coverage,
-   duplicates, field values and target records; the 3,507-row result is
-   historical.
-2. Reconcile or complete the pilot records according to the agreed rules,
-   including Gift Aid and omitted fields. Do not create duplicates.
-3. Build a separate generalised, held-first DEV preview and request path
-   with explicit exception reasons, parent and XREF uniqueness checks,
-   target duplicate checks and full approved mappings. The existing
-   Package view currently chooses the oldest Dynamics row when source IDs
-   duplicate; decide and implement safe duplicate handling before scaling.
-4. Design bounded non-overlapping batches, dependency ordering, monitoring,
-   uncertain-POST recovery and reruns. Reconcile each approved batch across
-   RE extracts, Dynamics, XREF and writeback audit.
-5. Separately design and test the agreed RE-to-Dynamics change/update path
-   for the transition, then plan its safe retirement when RE closes.
+- When the business requests a full-population load, agree scope and
+  performance planning; reuse the current generalized, held-first FULL route
+  and existing evidence. The 3,507-row preview is historical, not a current
+  count. Resolve only actual outstanding blockers.
+- Revisit omitted fields, Gift Aid, defaults and other business questions
+  when requested. Do not recreate pilot records or clear their tracking.
+- Incremental create/update code is prepared; the user deferred its test.
+  A future approved DEV test must distinguish creates from updates and
+  reconcile any uncertain write before retrying.
 
 ## Read-only proof
 
