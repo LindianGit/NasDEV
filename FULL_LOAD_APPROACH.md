@@ -93,6 +93,7 @@ population load is implied.
 | Event and Contact | Event Participant | The verified participant pilot required its Event and a unique Contact. Parent lookup readback and status-source precedence remain to be confirmed before scaling. See [Event Participant handover](EVENT_PARTICIPANT_DEV_HANDOVER.md). |
 | Membership Category and Contact or Account | Membership | The existing Membership view requires one active, uniquely resolved Category and one customer identity. The 11 historical Category name matches remain under review; newly captured IDs must be available to the Membership view. See [Membership Category handover](MEMBERSHIP_CATEGORY_DEV_HANDOVER.md) and [Membership view](INTEGRATION_DB/DYNAMICS/Views/VW_D365_MSNFP_MEMBERSHIP.sql). |
 | Contact and Payment Method | Direct Debit test | The successful DEV test linked both. The missing Payment Method was a likely, not proven, cause of earlier failures; this does not establish a general real-data rule. See [Direct Debit handover](DIRECT_DEBIT_DEV_HANDOVER.md). |
+| Unique unsuppressed Contact and active Donations Consent Type | Approved Donations opt-out Consent slice | Four source-explicit Out channels only. Reuses pilot bindings and choices; the original pilot is excluded. No Account handling or new Consent Type creation. FULL is prepared locally, not deployed or run. See [Consent handover](CONSENT_DEV_HANDOVER.md#current-approved-donations-only-full-preparation). |
 | Transaction and Restriction (Designation) | Transaction Line | The Gift pilot linked both. Fund 57 was recovered and resolved through its captured Designation XREF before the extract refreshed. The user subsequently reported ten lines created and captured in FULL run `32b8c4dc-8dee-4caa-9947-9f5863f605ad`. This proves the agreed positive, single-split DEV scope, not full-population readiness. |
 
 Existing Dynamics parents may be used when their identity is resolved and
@@ -103,6 +104,30 @@ confirmed or changed.
 Tracking identifies records for possible removal; it does not by itself
 provide a tested removal-and-reload process. That process must be verified
 before it is relied on.
+
+## Consent Donations-only FULL preparation
+
+The user approved the conservative Contact-only scope and confirmed that
+the additional selected DEV Consent writes cannot trigger communications,
+live synchronisation or automation overwriting existing preferences.
+This is not approval for general Consent migration or production.
+
+Reuse the Donations pilot's bindings and four Out values. The new FULL
+route adds source-history/identity guards, live parent and duplicate checks,
+create-only PATCH, response verification, and atomic XREF/ledger capture.
+Default count is `10`, any positive count or `0 = ALL` eligible; no numeric
+source range applies to the opaque Contact-based keys. Execution gates
+default off. Existing-record updates remain held; the minimal incremental
+route is a separate, disabled local approval draft, not true change detection.
+
+Both mapping workbooks were consulted. Accepted field omissions and the
+complete deployment order, one batched readiness query, run controls and
+stopping rule are in the [Consent handover](CONSENT_DEV_HANDOVER.md#current-approved-donations-only-full-preparation).
+The SQL and JSON are locally prepared only: no Snowflake compilation,
+ADF publication or new Dynamics write has been performed by the assistant.
+Do not rerun the original pilot or reopen its unreported evidence as a
+prerequisite for this separately approved slice. Shared Consent business
+gates and successful shared/pilot routes are unchanged.
 
 ## Restriction (Designation) FULL preparation
 

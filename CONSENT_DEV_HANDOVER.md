@@ -370,7 +370,11 @@ obtain an authorised usable source before loading missing RE values.
 Neither destination absence nor existing reference data alone is a
 migration exclusion rule.
 
-## Next actions
+## Historical pilot follow-up
+
+These are the earlier pilot's outstanding evidence, not instructions to
+repeat its write. The separately approved scope and next action below
+supersede these as the current FULL preparation checklist.
 
 1. Obtain the pending post-run tracking, audit, dispatch-count and Dynamics
    readback results. If anything is missing, reconcile this fixed GUID and
@@ -393,3 +397,163 @@ Current manager-facing wording:
 > reported in DEV. The source has explicit opt-outs for all four channels.
 > Final target readback, capture and audit reconciliation are outstanding.
 > Full migration remains subject to business mapping and acceptance decisions.
+
+## Current approved Donations-only FULL preparation
+
+### Evidence, scope and status
+
+Reuse the pilot's Contact/type navigation, Donations type and four Out
+choices (`862940001`). ADF success was reported for that original fixed
+pilot; final capture/readback evidence is still not independently supplied.
+Do not repeat it or describe it as independently verified.
+
+The user explicitly approved this conservative DEV scope:
+
+- Unique, unsuppressed Contact with explicit `No Donations` in **all four**
+  Email, Postal, SMS and Telephone preference channels.
+- Permit `No Political Campaigns` as the pilot's unrelated history; hold
+  every other preference value, any Contact Exclusion, missing/invalid
+  dates, missing/reused attribute IDs and ambiguous/merged Party identities.
+  Reused IDs are checked across constituents and attribute categories.
+- Exclude the pilot's original attribute IDs and Contact. No opt-ins,
+  inferred No Response/permissions, Account records or existing-record
+  updates. An existing Contact/type Consent is held, not adopted or patched.
+- The user confirmed these additional selected DEV writes cannot trigger
+  external communications, live synchronisation or automation overwriting
+  existing preferences. Future runs still require explicit execution gates.
+
+**Status:** complete local SQL/JSON preparation, with focused portable/static
+checks; not Snowflake-compiled, ADF-validated/published or run. No new
+Dynamics success or tracked partial FULL milestone is claimed. Shared
+Consent rules/gates, both shared dispatchers and the fixed pilot are unchanged.
+General Consent grain, history precedence, field ownership, Account support
+and business acceptance remain unresolved outside this approved slice.
+
+Local validation passed: both JSON pipelines parse with 22 activities each;
+487 focused assertions cover actual SQL history/classification and response
+predicates, ADF gate/count expressions (including 11, 5000 and zero=ALL),
+references, dependency scopes, Boolean types, held-row contracts and SQL
+delimiter/UNION/call shapes. These are portable/static checks, not service
+compilation. Baseline hashes confirm the pilot and shared dispatchers unchanged.
+
+### Mapping retained for this slice
+
+Both workbooks were reviewed: WIP `Mapping V6` rows **2892-2924** (33 fields,
+eight marked migration-required); new `Metadata V4&5` rows **2224-2285**
+(62 fields). The existing workbook/live-metadata discrepancies remain open.
+
+| Source / rule | Target | Treatment |
+|---|---|---|
+| Stable generated `RE Donations opt-out <Contact GUID>` | `mha_name` | Technical name under 100 characters; no personal name or comments. |
+| Unique approved Contact identity | `mha_consentfor_contact@odata.bind` | Existing Customer navigation; do not substitute the similarly named workbook Contact/Account fields. |
+| Unique Donations type | `mha_consenttypeid@odata.bind` | Reuse existing reference; live active ID checked before creation. Missing types remain with mhance. |
+| Explicit `No Donations` in Email Preferences | `mha_email` | Out `862940001`. |
+| Explicit `No Donations` in Postal Preferences | `mha_post` | Out `862940001`. |
+| Explicit `No Donations` in SMS Preferences | `mha_sms` | Out `862940001`. |
+| Explicit `No Donations` in Telephone Preferences | `mha_telephone` | Out `862940001`. |
+| Deterministic Contact-based UUIDv5 | URL `mha_consentid` | New create-only PATCH; the ID is not a body field. |
+| Contact-based key and RE constituent/history hash | Snowflake ledger/XREF only | `DONATIONS:<Contact GUID>` source key; `CONSENT:DONATIONS:<Contact GUID>` child XREF key. No arbitrary preference row chosen as the consent identity. |
+
+The four accepted required-field omissions remain `mhnas_consentsource`,
+`mhnas_consentsourcenote`, `mhnas_consentfor` and `mhnas_declaredby`.
+Live `mhnas_sourcenote`, `mhnas_consentby` / `mhnas_ConsentBy`, `mha_source`
+and `mha_consentfor` are **not** approved automatic substitutions.
+Do not invent declaration/effective/original dates, source-ID body fields,
+owner, state/status or comments. The request view has explicit source,
+forwarding and payload instructions for later confirmed mappings.
+
+### User deployment order in DEV
+
+1. [Create-once Consent ledger](MDM_DB/GOLD/Tables/CONSENT_FULL_TRACKING_DEV.sql).
+   New because the isolated pilot tracking is not a reusable FULL ledger.
+   Never replace or clear it.
+2. [Read-only FULL preview](INTEGRATION_DB/DYNAMICS/Views/VW_D365_CONSENT_FULL_PREVIEW_DEV.sql).
+   Classifies the approved scope without enabling dispatch.
+3. [FULL requests](INTEGRATION_DB/DYNAMICS/Views/VW_D365_CONSENT_FULL_REQUESTS_DEV.sql).
+   Reuses the established DEV Campaign endpoint metadata. Excludes prior
+   attempts, XREFs and every ledger state; no shared metadata registration.
+4. [Reservation and atomic capture procedures](MDM_DB/GOLD/Procedures/SP_CONSENT_FULL_TRACKING_DEV.sql).
+   Reuse the Package pattern, not the locally empty generic capture helper.
+   The owning role needs access to the referenced source objects; scripts
+   grant the existing DEV ETL role its required view/procedure access.
+5. After reviewing the single readiness result below, the user imports,
+   validates and publishes the complete [FULL pipeline](<ADF Pipeline/Dynamics/PL_D365_CONSENT_FULL_DEV.json>)
+   in DEV. No shared dispatcher edit is required.
+
+The separate [incremental request view](INTEGRATION_DB/DYNAMICS/Views/VW_D365_CONSENT_INCREMENTAL_REQUESTS_DEV.sql)
+and [incremental pipeline](<ADF Pipeline/Dynamics/PL_D365_CONSENT_INCREMENTAL_DEV.json>)
+are **local approval drafts**. They are not needed for FULL and must not be
+deployed or enabled without separate approval. If approved later, create
+the view after the four SQL steps above; it reuses FULL tracking/procedures.
+New CREATE candidates reuse the FULL contract. Uniquely captured existing
+identities are `PATCH_HELD` / `BASELINE_REQUIRED`; other scope/identity or
+unfinished-reservation issues remain held. Every held row has NULL
+executable body/fingerprint and `DISPATCH_ALLOWED = false`. No source-change
+detection, NO_CHANGE decision, baseline or approved update branch exists.
+
+### One batched readiness query
+
+This answers the new decision: how many records meet the approved slice
+and remain available for the new FULL route, and what would its first ten
+requests send? It does not repeat the fixed pilot or require extra profiling.
+
+```sql
+WITH READY AS (
+    SELECT R.*, COUNT(*) OVER () AS READY_COUNT,
+        ROW_NUMBER() OVER (ORDER BY RE_CONSTITUENT_ID, SOURCE_RECORD_ID) AS RN
+    FROM INTEGRATION_DB.DYNAMICS.VW_D365_CONSENT_FULL_REQUESTS_DEV R
+)
+SELECT 'PREVIEW_STATUS' AS SECTION, PREVIEW_STATUS AS RESULT,
+    COUNT(*) AS ROW_COUNT, NULL::VARCHAR AS SOURCE_RECORD_ID,
+    NULL::VARCHAR AS TARGET_GUID, NULL::VARIANT AS REQUEST_BODY
+FROM INTEGRATION_DB.DYNAMICS.VW_D365_CONSENT_FULL_PREVIEW_DEV
+GROUP BY PREVIEW_STATUS
+UNION ALL
+SELECT 'FULL_READY_TOTAL', 'READY', COUNT(*), NULL, NULL, NULL::VARIANT
+FROM READY
+UNION ALL
+SELECT 'FIRST_REQUESTS', 'READY', READY_COUNT,
+    SOURCE_RECORD_ID, TARGET_GUID, REQUEST_BODY
+FROM READY WHERE RN <= 10
+ORDER BY SECTION, RESULT, SOURCE_RECORD_ID;
+```
+
+### Execution and stopping rule
+
+FULL defaults: `TestRowsPerCombo = 10`, `AllowDevCreate = false`,
+`ConfirmDevConsentSafety = false`. The agreed partial DEV run requires both
+Boolean gates explicitly true. A positive count selects that many eligible
+records; `0` selects ALL eligible. There is no ten-row cap or BATCH mode.
+Keys are opaque Contact-based identities, so numeric First/LastSourceId
+controls would be inappropriate. The incremental draft additionally has
+`AllowCreateOnly = false`; its three gates remain off.
+
+One lookup/Until iteration avoids Lookup row/output limits. Both pipelines
+have concurrency one and retries zero. Keep **one Consent writer across
+pilot, shared, FULL and incremental routes**; pipeline concurrency alone
+cannot enforce exclusivity across different pipelines or applications.
+The 24-hour Until timeout and sequential design are not full-volume
+throughput proof. ALL/performance and production execution are future work.
+
+Each selected record reads its live Contact/type IDs and active states,
+checks for any existing Contact/type or target-GUID Consent, then reselects
+and reserves the unchanged request fingerprint. Duplicate matches commit
+`HOLD_DUPLICATE` and fail explicitly. The conditional create uses
+`If-None-Match: *`, never a blind upsert. Its returned ID, both lookup IDs
+and all four Out values must match before XREF and `CREATED` are committed
+atomically. Incomplete responses fail closed; no extra target readback is
+required if the create representation supplies these fields.
+
+The live natural-key check and reservation are not a cross-application
+Contact/type lock. Prevent competing writers; the deterministic GUID and
+conditional header only guarantee protection of that target ID.
+Any uncertain create or verification/capture failure stops the loop and
+retains `STARTED`; reconcile the same target/ledger/XREF rather than
+clearing tracking, creating a new GUID or blindly rerunning.
+
+`SCR_RunSummary` checks persisted completion counts against the loop count
+and reports `COMPLETED`, `NO_ELIGIBLE_ROWS` or
+`COMPLETED_ELIGIBLE_ROWS_EXHAUSTED`. After the agreed partial run, record its
+run ID/count and capture result here, close this narrow FULL milestone and
+move on. Do not equate it with complete Consent mapping, business approval,
+full-population performance or functioning incremental updates.
