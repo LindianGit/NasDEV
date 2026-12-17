@@ -1,0 +1,36 @@
+{
+  "name": "PL_D365_EVENTSUBCATEGORY_INCREMENTAL_DEV",
+  "properties": {
+    "description": "DEV new-record incremental draft: calls the guarded FULL create/reuse route. Existing-record updates remain held.",
+    "concurrency": 1,
+    "activities": [
+      {
+        "name": "IF_IncrementalCreatesEnabled", "type": "IfCondition", "dependsOn": [],
+        "typeProperties": {
+          "expression": { "value": "@equals(pipeline().parameters.AllowIncrementalCreates, true)", "type": "Expression" },
+          "ifFalseActivities": [{
+            "name": "FAIL_Disabled", "type": "Fail", "dependsOn": [],
+            "typeProperties": { "message": "Event Sub Category incremental CREATE is disabled. Existing-record PATCH is not implemented.", "errorCode": "EVENTSUBCATEGORY_INCREMENTAL_DISABLED" }
+          }],
+          "ifTrueActivities": [{
+            "name": "EXEC_FullCreateRoute", "type": "ExecutePipeline", "dependsOn": [],
+            "typeProperties": {
+              "pipeline": { "referenceName": "PL_D365_EVENTSUBCATEGORY_FULL_DEV", "type": "PipelineReference" },
+              "waitOnCompletion": true,
+              "parameters": {
+                "TestRowsPerCombo": { "value": "@pipeline().parameters.TestRowsPerCombo", "type": "Expression" },
+                "AllowDevCreate": true
+              }
+            }
+          }]
+        }
+      }
+    ],
+    "parameters": {
+      "TestRowsPerCombo": { "type": "int", "defaultValue": 10 },
+      "AllowIncrementalCreates": { "type": "bool", "defaultValue": false }
+    },
+    "folder": { "name": "Dynamics" },
+    "annotations": []
+  }
+}

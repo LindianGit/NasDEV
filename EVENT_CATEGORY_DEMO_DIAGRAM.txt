@@ -1,0 +1,58 @@
+EVENT CATEGORIES - SIMPLE DEV DEMO
+==================================
+
+RAISER'S EDGE
+Event records and their subcategory values
+                  |
+                  v
+SNOWFLAKE
+Holds the RE extract and groups matching subcategory names
+                  |
+                  v
+REVIEW
+For each RE subcategory:
+- Decide which Dynamics Category it belongs to.
+- Confirm creation is safe in DEV.
+- Enable the approved mapping in the Snowflake review view.
+
+Example: Half Marathon -> Sporting event was approved for DEV.
+Unclear or conflicting mappings stay on hold; nothing is sent.
+                  |
+                  v
+PAYLOAD
+Prepare the name and Category ID for a new Dynamics record
+                  |
+                  v
+DYNAMICS DEV
+Check for an existing match:
+- No match: send the payload to create the subcategory
+- Suitable match: reuse it without creating another record
+                  |
+                  v
+SNOWFLAKE XREF AND TRACKING
+XREF links the subcategory name to its Dynamics ID.
+The tracking ledger records the run and its result.
+Together, they show what was loaded and help prevent duplicates.
+
+
+EXAMPLE
+-------
+
+RE / Snowflake                         Dynamics DEV
+
+26 Half Marathon attribute rows  --->  ONE Half Marathon subcategory
+                                       Category: Sporting event
+
+Many Events can have the same subcategory, so we only need one
+subcategory record in Dynamics.
+
+Example payload: Name = Half Marathon; Category = Sporting event.
+Example XREF:    Half Marathon -> Dynamics record ID.
+
+
+IMPORTANT
+---------
+
+- The parent Categories were created manually in Dynamics DEV.
+- Unapproved or conflicting mappings remain on hold.
+- Linking individual Events to subcategories is separate work.

@@ -1,0 +1,295 @@
+{
+  "name": "PL_D365_EVENTSUBCATEGORY_FULL_DEV",
+  "properties": {
+    "description": "DEV FULL: review all source names, create or reuse only approved Categories. Default 10, positive count or zero=ALL eligible. One writer, no retries.",
+    "concurrency": 1,
+    "activities": [
+      {
+        "name": "SCR_ValidateContext", "type": "Script", "dependsOn": [],
+        "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+        "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+        "typeProperties": {
+          "scripts": [{ "type": "NonQuery", "text": {
+            "value": "EXECUTE IMMEDIATE $$ DECLARE V_METADATA_ROWS NUMBER; CREATE_DISABLED EXCEPTION (-20001, 'Event Sub Category DEV create gate is off.'); INVALID_SELECTION EXCEPTION (-20002, 'Record count must be zero for ALL or a positive integer.'); INVALID_CONFIG EXCEPTION (-20003, 'Expected exactly one DEV Campaign endpoint metadata row.'); BEGIN IF (@{if(equals(pipeline().parameters.AllowDevCreate, true), '1', '0')} <> 1) THEN RAISE CREATE_DISABLED; END IF; IF (@{if(greaterOrEquals(pipeline().parameters.TestRowsPerCombo, 0), '1', '0')} <> 1) THEN RAISE INVALID_SELECTION; END IF; SELECT COUNT(*) INTO :V_METADATA_ROWS FROM AUDIT_DB.CONFIG.PIPELINE_METADATA WHERE PIPELINE_ID = 'D365_WRITEBACK' AND SOURCE_INSTANCE = 'SNOWFLAKE_DEV' AND ENTITY_ID = 'CAMPAIGN' AND API_BASE_URL = 'https://nasdatamig.crm11.dynamics.com/api/data/v9.2'; IF (V_METADATA_ROWS <> 1) THEN RAISE INVALID_CONFIG; END IF; END; $$;",
+            "type": "Expression"
+          }}],
+          "scriptBlockExecutionTimeout": "00:05:00"
+        }
+      },
+      {
+        "name": "UNTIL_SelectedRowsFinished", "type": "Until",
+        "dependsOn": [{ "activity": "SCR_ValidateContext", "dependencyConditions": ["Succeeded"] }],
+        "typeProperties": {
+          "expression": { "value": "@or(variables('Done'), and(greater(pipeline().parameters.TestRowsPerCombo, 0), greaterOrEquals(int(variables('ProcessedRows')), pipeline().parameters.TestRowsPerCombo)))", "type": "Expression" },
+          "timeout": "1.00:00:00",
+          "activities": [
+            {
+              "name": "LKP_Next", "type": "Lookup", "dependsOn": [],
+              "policy": { "timeout": "0.00:10:00", "retry": 0, "secureInput": true, "secureOutput": true },
+              "typeProperties": {
+                "source": {
+                  "type": "SnowflakeV2Source",
+                  "query": { "value": "SELECT SOURCE_RECORD_ID, SUBCATEGORY_NAME, CATEGORY_GUID, CATEGORY_NAME, TARGET_GUID, REQUEST_URL, REQUEST_BODY, REQUEST_MD5 FROM INTEGRATION_DB.DYNAMICS.VW_D365_EVENTSUBCATEGORY_FULL_REQUESTS_DEV ORDER BY SOURCE_RECORD_ID LIMIT 1", "type": "Expression" },
+                  "exportSettings": { "type": "SnowflakeExportCopyCommand" },
+                  "treatDecimalAsString": true
+                },
+                "dataset": { "referenceName": "DS_Snowflake_Metadata", "type": "DatasetReference" },
+                "firstRowOnly": false
+              }
+            },
+            {
+              "name": "IF_HasRequest", "type": "IfCondition",
+              "dependsOn": [{ "activity": "LKP_Next", "dependencyConditions": ["Succeeded"] }],
+              "typeProperties": {
+                "expression": { "value": "@greater(length(activity('LKP_Next').output.value), 0)", "type": "Expression" },
+                "ifFalseActivities": [{
+                  "name": "SET_NoMoreRows", "type": "SetVariable", "dependsOn": [],
+                  "typeProperties": { "variableName": "Done", "value": true }
+                }],
+                "ifTrueActivities": [
+                  {
+                    "name": "WEB_Category", "type": "WebActivity", "dependsOn": [],
+                    "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "typeProperties": {
+                      "method": "GET",
+                      "headers": { "Accept": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0" },
+                      "url": { "value": "@concat('https://nasdatamig.crm11.dynamics.com/api/data/v9.2/mhnas_eventcategories(', first(activity('LKP_Next').output.value).CATEGORY_GUID, ')?$select=mhnas_eventcategoryid,mhnas_name,statecode')", "type": "Expression" },
+                      "authentication": { "resource": "https://nasdatamig.crm11.dynamics.com", "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" } }
+                    }
+                  },
+                  {
+                    "name": "WEB_DuplicateCheck", "type": "WebActivity",
+                    "dependsOn": [{ "activity": "WEB_Category", "dependencyConditions": ["Succeeded"] }],
+                    "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "typeProperties": {
+                      "method": "GET",
+                      "headers": { "Accept": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0" },
+                      "url": { "value": "@concat('https://nasdatamig.crm11.dynamics.com/api/data/v9.2/mhnas_eventsubcategories?$select=mhnas_eventsubcategoryid,mhnas_name,_mhnas_category_value,statecode&$top=2&$filter=', uriComponent(concat('mhnas_name eq ''', replace(string(first(activity('LKP_Next').output.value).SUBCATEGORY_NAME), '''', ''''''), ''' or mhnas_eventsubcategoryid eq ', first(activity('LKP_Next').output.value).TARGET_GUID)))", "type": "Expression" },
+                      "authentication": { "resource": "https://nasdatamig.crm11.dynamics.com", "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" } }
+                    }
+                  },
+                  {
+                    "name": "SCR_ValidatePreflight", "type": "Script",
+                    "dependsOn": [{ "activity": "WEB_DuplicateCheck", "dependencyConditions": ["Succeeded"] }],
+                    "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                    "typeProperties": {
+                      "scripts": [{ "type": "NonQuery", "text": {
+                        "value": "EXECUTE IMMEDIATE $$ DECLARE V_CATEGORY VARIANT DEFAULT TRY_PARSE_JSON(BASE64_DECODE_STRING('@{base64(string(activity('WEB_Category').output))}')); V_RESPONSE VARIANT DEFAULT TRY_PARSE_JSON(BASE64_DECODE_STRING('@{base64(string(activity('WEB_DuplicateCheck').output))}')); INVALID_PARENT EXCEPTION (-20001, 'Approved Category is missing, inactive or mismatched.'); INCOMPLETE_CHECK EXCEPTION (-20002, 'Event Sub Category lookup returned an incomplete response.'); MATCH_HELD EXCEPTION (-20003, 'Paged Event Sub Category matches require reconciliation; HOLD_DUPLICATE recorded.'); BEGIN IF (COALESCE(LOWER(GET(V_CATEGORY, 'mhnas_eventcategoryid')::VARCHAR), '') <> '@{first(activity('LKP_Next').output.value).CATEGORY_GUID}' OR COALESCE(UPPER(TRIM(GET(V_CATEGORY, 'mhnas_name')::VARCHAR)), '') <> UPPER(TRIM(BASE64_DECODE_STRING('@{base64(string(first(activity('LKP_Next').output.value).CATEGORY_NAME))}'))) OR COALESCE(TRY_TO_NUMBER(GET(V_CATEGORY, 'statecode')::VARCHAR), -1) <> 0) THEN RAISE INVALID_PARENT; END IF; IF (COALESCE(TYPEOF(GET(V_RESPONSE, 'value')), 'MISSING') <> 'ARRAY') THEN RAISE INCOMPLETE_CHECK; END IF; IF (GET(V_RESPONSE, '@odata.nextLink') IS NOT NULL) THEN IF (ARRAY_SIZE(GET(V_RESPONSE, 'value')) > 0) THEN CALL MDM_DB.GOLD.SP_RESERVE_EVENTSUBCATEGORY_FULL_DEV('@{first(activity('LKP_Next').output.value).SOURCE_RECORD_ID}', '@{first(activity('LKP_Next').output.value).REQUEST_MD5}', '@{pipeline().RunId}', 'HOLD_DUPLICATE'); RAISE MATCH_HELD; ELSE RAISE INCOMPLETE_CHECK; END IF; END IF; END; $$;",
+                        "type": "Expression"
+                      }}],
+                      "scriptBlockExecutionTimeout": "00:05:00"
+                    }
+                  },
+                  {
+                    "name": "SET_DuplicateResponse", "type": "SetVariable",
+                    "dependsOn": [{ "activity": "SCR_ValidatePreflight", "dependencyConditions": ["Succeeded"] }],
+                    "policy": { "secureInput": true, "secureOutput": true },
+                    "typeProperties": { "variableName": "DuplicateResponse", "value": { "value": "@base64(string(activity('WEB_DuplicateCheck').output))", "type": "Expression" } }
+                  },
+                  {
+                    "name": "SET_HasMatch", "type": "SetVariable",
+                    "dependsOn": [{ "activity": "SET_DuplicateResponse", "dependencyConditions": ["Succeeded"] }],
+                    "typeProperties": { "variableName": "HasMatch", "value": { "value": "@greater(length(activity('WEB_DuplicateCheck').output.value), 0)", "type": "Expression" } }
+                  }
+                ]
+              }
+            },
+            {
+              "name": "IF_Reuse", "type": "IfCondition",
+              "dependsOn": [{ "activity": "IF_HasRequest", "dependencyConditions": ["Succeeded"] }],
+              "typeProperties": {
+                "expression": { "value": "@and(not(variables('Done')), variables('HasMatch'))", "type": "Expression" },
+                "ifTrueActivities": [
+                  {
+                    "name": "SCR_ValidateExisting", "type": "Script", "dependsOn": [],
+                    "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                    "typeProperties": {
+                      "scripts": [{ "type": "NonQuery", "text": {
+                        "value": "EXECUTE IMMEDIATE $$ DECLARE V_RESPONSE VARIANT DEFAULT TRY_PARSE_JSON(BASE64_DECODE_STRING('@{variables('DuplicateResponse')}')); V_MATCH VARIANT; V_GUID VARCHAR; MATCH_HELD EXCEPTION (-20001, 'Existing target is duplicated, inactive, invalid or has a different name or Category. HOLD_DUPLICATE recorded.'); BEGIN V_MATCH := GET(GET(V_RESPONSE, 'value'), 0); V_GUID := LOWER(TRIM(GET(V_MATCH, 'mhnas_eventsubcategoryid')::VARCHAR)); IF (ARRAY_SIZE(GET(V_RESPONSE, 'value')) <> 1 OR V_GUID IS NULL OR V_GUID = '00000000-0000-0000-0000-000000000000' OR NOT REGEXP_LIKE(V_GUID, '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}') OR COALESCE(UPPER(TRIM(GET(V_MATCH, 'mhnas_name')::VARCHAR)), '') <> UPPER(TRIM(BASE64_DECODE_STRING('@{base64(string(first(activity('LKP_Next').output.value).SUBCATEGORY_NAME))}'))) OR COALESCE(LOWER(TRIM(GET(V_MATCH, '_mhnas_category_value')::VARCHAR)), '') <> '@{first(activity('LKP_Next').output.value).CATEGORY_GUID}' OR COALESCE(TRY_TO_NUMBER(GET(V_MATCH, 'statecode')::VARCHAR), -1) <> 0) THEN CALL MDM_DB.GOLD.SP_RESERVE_EVENTSUBCATEGORY_FULL_DEV('@{first(activity('LKP_Next').output.value).SOURCE_RECORD_ID}', '@{first(activity('LKP_Next').output.value).REQUEST_MD5}', '@{pipeline().RunId}', 'HOLD_DUPLICATE'); RAISE MATCH_HELD; END IF; END; $$;",
+                        "type": "Expression"
+                      }}],
+                      "scriptBlockExecutionTimeout": "00:05:00"
+                    }
+                  },
+                  {
+                    "name": "SCR_Reuse", "type": "Script",
+                    "dependsOn": [{ "activity": "SCR_ValidateExisting", "dependencyConditions": ["Succeeded"] }],
+                    "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                    "typeProperties": {
+                      "scripts": [{ "type": "NonQuery", "text": {
+                        "value": "CALL MDM_DB.GOLD.SP_REUSE_EVENTSUBCATEGORY_FULL_DEV('@{first(activity('LKP_Next').output.value).SOURCE_RECORD_ID}', '@{first(activity('LKP_Next').output.value).REQUEST_MD5}', '@{pipeline().RunId}', '@{variables('DuplicateResponse')}');",
+                        "type": "Expression"
+                      }}],
+                      "scriptBlockExecutionTimeout": "00:05:00"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "name": "IF_Create", "type": "IfCondition",
+              "dependsOn": [{ "activity": "IF_Reuse", "dependencyConditions": ["Succeeded"] }],
+              "typeProperties": {
+                "expression": { "value": "@and(not(variables('Done')), not(variables('HasMatch')))", "type": "Expression" },
+                "ifTrueActivities": [
+                  {
+                    "name": "SCR_Reserve", "type": "Script", "dependsOn": [],
+                    "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                    "typeProperties": {
+                      "scripts": [{ "type": "NonQuery", "text": { "value": "CALL MDM_DB.GOLD.SP_RESERVE_EVENTSUBCATEGORY_FULL_DEV('@{first(activity('LKP_Next').output.value).SOURCE_RECORD_ID}', '@{first(activity('LKP_Next').output.value).REQUEST_MD5}', '@{pipeline().RunId}', 'STARTED');", "type": "Expression" }}],
+                      "scriptBlockExecutionTimeout": "00:05:00"
+                    }
+                  },
+                  {
+                    "name": "WEB_Create", "type": "WebActivity",
+                    "dependsOn": [{ "activity": "SCR_Reserve", "dependencyConditions": ["Succeeded"] }],
+                    "policy": { "timeout": "0.00:02:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "typeProperties": {
+                      "method": "PATCH",
+                      "headers": { "Accept": "application/json", "Content-Type": "application/json", "OData-MaxVersion": "4.0", "OData-Version": "4.0", "If-None-Match": "*", "Prefer": "return=representation" },
+                      "url": { "value": "@concat(first(activity('LKP_Next').output.value).REQUEST_URL, '?$select=mhnas_eventsubcategoryid,mhnas_name,_mhnas_category_value,statecode')", "type": "Expression" },
+                      "body": { "value": "@first(activity('LKP_Next').output.value).REQUEST_BODY", "type": "Expression" },
+                      "authentication": { "resource": "https://nasdatamig.crm11.dynamics.com", "credential": { "referenceName": "cred-mi-prod-df", "type": "CredentialReference" } }
+                    }
+                  },
+                  {
+                    "name": "SCR_VerifyCreated", "type": "Script",
+                    "dependsOn": [{ "activity": "WEB_Create", "dependencyConditions": ["Succeeded"] }],
+                    "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                    "typeProperties": {
+                      "scripts": [{ "type": "NonQuery", "text": {
+                        "value": "EXECUTE IMMEDIATE $$ DECLARE V_RESPONSE VARIANT DEFAULT TRY_PARSE_JSON(BASE64_DECODE_STRING('@{base64(string(activity('WEB_Create').output))}')); CREATE_MISMATCH EXCEPTION (-20001, 'Event Sub Category ID, name, Category or active state is missing or mismatched; reconcile before retrying.'); BEGIN IF (COALESCE(LOWER(GET(V_RESPONSE, 'mhnas_eventsubcategoryid')::VARCHAR), '') <> '@{first(activity('LKP_Next').output.value).TARGET_GUID}' OR COALESCE(UPPER(TRIM(GET(V_RESPONSE, 'mhnas_name')::VARCHAR)), '') <> UPPER(TRIM(BASE64_DECODE_STRING('@{base64(string(first(activity('LKP_Next').output.value).SUBCATEGORY_NAME))}'))) OR COALESCE(LOWER(GET(V_RESPONSE, '_mhnas_category_value')::VARCHAR), '') <> '@{first(activity('LKP_Next').output.value).CATEGORY_GUID}' OR COALESCE(TRY_TO_NUMBER(GET(V_RESPONSE, 'statecode')::VARCHAR), -1) <> 0) THEN RAISE CREATE_MISMATCH; END IF; END; $$;",
+                        "type": "Expression"
+                      }}],
+                      "scriptBlockExecutionTimeout": "00:05:00"
+                    }
+                  },
+                  {
+                    "name": "SCR_Capture", "type": "Script",
+                    "dependsOn": [{ "activity": "SCR_VerifyCreated", "dependencyConditions": ["Succeeded"] }],
+                    "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": true },
+                    "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+                    "typeProperties": {
+                      "scripts": [{ "type": "NonQuery", "text": { "value": "CALL MDM_DB.GOLD.SP_CAPTURE_EVENTSUBCATEGORY_FULL_DEV('@{first(activity('LKP_Next').output.value).SOURCE_RECORD_ID}', '@{first(activity('LKP_Next').output.value).TARGET_GUID}', '@{pipeline().RunId}');", "type": "Expression" }}],
+                      "scriptBlockExecutionTimeout": "00:05:00"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "name": "IF_CountCompleted", "type": "IfCondition",
+              "dependsOn": [{ "activity": "IF_Create", "dependencyConditions": ["Succeeded"] }],
+              "typeProperties": {
+                "expression": { "value": "@not(variables('Done'))", "type": "Expression" },
+                "ifTrueActivities": [
+                  {
+                    "name": "SET_NextCount", "type": "SetVariable", "dependsOn": [],
+                    "typeProperties": { "variableName": "NextCount", "value": { "value": "@string(add(int(variables('ProcessedRows')), 1))", "type": "Expression" } }
+                  },
+                  {
+                    "name": "SET_ProcessedRows", "type": "SetVariable",
+                    "dependsOn": [{ "activity": "SET_NextCount", "dependencyConditions": ["Succeeded"] }],
+                    "typeProperties": { "variableName": "ProcessedRows", "value": { "value": "@variables('NextCount')", "type": "Expression" } }
+                  }
+                ]
+              }
+            },
+            {
+              "name": "SET_LookupFailed", "type": "SetVariable",
+              "dependsOn": [{ "activity": "LKP_Next", "dependencyConditions": ["Failed"] }],
+              "typeProperties": { "variableName": "Failed", "value": true }
+            },
+            {
+              "name": "SET_StopLookupFailure", "type": "SetVariable",
+              "dependsOn": [{ "activity": "SET_LookupFailed", "dependencyConditions": ["Succeeded"] }],
+              "typeProperties": { "variableName": "Done", "value": true }
+            },
+            {
+              "name": "SET_RequestFailed", "type": "SetVariable",
+              "dependsOn": [{ "activity": "IF_HasRequest", "dependencyConditions": ["Failed"] }],
+              "typeProperties": { "variableName": "Failed", "value": true }
+            },
+            {
+              "name": "SET_StopRequestFailure", "type": "SetVariable",
+              "dependsOn": [{ "activity": "SET_RequestFailed", "dependencyConditions": ["Succeeded"] }],
+              "typeProperties": { "variableName": "Done", "value": true }
+            },
+            {
+              "name": "SET_ReuseFailed", "type": "SetVariable",
+              "dependsOn": [{ "activity": "IF_Reuse", "dependencyConditions": ["Failed"] }],
+              "typeProperties": { "variableName": "Failed", "value": true }
+            },
+            {
+              "name": "SET_StopReuseFailure", "type": "SetVariable",
+              "dependsOn": [{ "activity": "SET_ReuseFailed", "dependencyConditions": ["Succeeded"] }],
+              "typeProperties": { "variableName": "Done", "value": true }
+            },
+            {
+              "name": "SET_CreateFailed", "type": "SetVariable",
+              "dependsOn": [{ "activity": "IF_Create", "dependencyConditions": ["Failed"] }],
+              "typeProperties": { "variableName": "Failed", "value": true }
+            },
+            {
+              "name": "SET_StopCreateFailure", "type": "SetVariable",
+              "dependsOn": [{ "activity": "SET_CreateFailed", "dependencyConditions": ["Succeeded"] }],
+              "typeProperties": { "variableName": "Done", "value": true }
+            },
+            {
+              "name": "SET_CountFailed", "type": "SetVariable",
+              "dependsOn": [{ "activity": "IF_CountCompleted", "dependencyConditions": ["Failed"] }],
+              "typeProperties": { "variableName": "Failed", "value": true }
+            },
+            {
+              "name": "SET_StopCountFailure", "type": "SetVariable",
+              "dependsOn": [{ "activity": "SET_CountFailed", "dependencyConditions": ["Succeeded"] }],
+              "typeProperties": { "variableName": "Done", "value": true }
+            }
+          ]
+        }
+      },
+      {
+        "name": "IF_RunFailed", "type": "IfCondition",
+        "dependsOn": [{ "activity": "UNTIL_SelectedRowsFinished", "dependencyConditions": ["Succeeded"] }],
+        "typeProperties": {
+          "expression": { "value": "@variables('Failed')", "type": "Expression" },
+          "ifTrueActivities": [{
+            "name": "FAIL_Run", "type": "Fail", "dependsOn": [],
+            "typeProperties": { "message": "Event Sub Category load stopped. Inspect the failed activity and reconcile the same target, ledger and XREF before retrying. Do not clear tracking or repeat Marathon.", "errorCode": "EVENTSUBCATEGORY_FULL_FAILED" }
+          }],
+          "ifFalseActivities": [{
+            "name": "SCR_RunSummary", "type": "Script", "dependsOn": [],
+            "policy": { "timeout": "0.00:05:00", "retry": 0, "secureInput": true, "secureOutput": false },
+            "linkedServiceName": { "referenceName": "LS_Snowflake", "type": "LinkedServiceReference" },
+            "typeProperties": {
+              "scripts": [
+                { "type": "NonQuery", "text": { "value": "EXECUTE IMMEDIATE $$ DECLARE V_TOTAL NUMBER; V_COMPLETED NUMBER; SUMMARY_MISMATCH EXCEPTION (-20001, 'Event Sub Category persisted run count differs from completed count; reconcile before retrying.'); BEGIN SELECT COUNT(*), COALESCE(COUNT_IF(STATUS IN ('CREATED', 'REUSED')), 0) INTO :V_TOTAL, :V_COMPLETED FROM MDM_DB.GOLD.EVENTSUBCATEGORY_FULL_TRACKING_DEV WHERE RUN_ID = LOWER('@{pipeline().RunId}'); IF (V_TOTAL <> @{variables('ProcessedRows')} OR V_COMPLETED <> @{variables('ProcessedRows')}) THEN RAISE SUMMARY_MISMATCH; END IF; END; $$;", "type": "Expression" } },
+                { "type": "Query", "text": { "value": "SELECT '@{pipeline().RunId}' AS RUN_ID, @{pipeline().parameters.TestRowsPerCombo} AS REQUESTED_ROWS_ZERO_MEANS_ALL, COALESCE(COUNT_IF(STATUS = 'CREATED'), 0) AS CREATED_ROWS, COALESCE(COUNT_IF(STATUS = 'REUSED'), 0) AS REUSED_ROWS, CASE WHEN COUNT(*) = 0 THEN 'NO_ELIGIBLE_ROWS' WHEN @{pipeline().parameters.TestRowsPerCombo} > 0 AND COUNT(*) < @{pipeline().parameters.TestRowsPerCombo} THEN 'COMPLETED_ELIGIBLE_ROWS_EXHAUSTED' ELSE 'COMPLETED' END AS RESULT FROM MDM_DB.GOLD.EVENTSUBCATEGORY_FULL_TRACKING_DEV WHERE RUN_ID = LOWER('@{pipeline().RunId}') AND STATUS IN ('CREATED', 'REUSED');", "type": "Expression" } }
+              ],
+              "scriptBlockExecutionTimeout": "00:05:00"
+            }
+          }]
+        }
+      }
+    ],
+    "parameters": {
+      "TestRowsPerCombo": { "type": "int", "defaultValue": 10 },
+      "AllowDevCreate": { "type": "bool", "defaultValue": false }
+    },
+    "variables": {
+      "ProcessedRows": { "type": "String", "defaultValue": "0" },
+      "NextCount": { "type": "String", "defaultValue": "0" },
+      "DuplicateResponse": { "type": "String", "defaultValue": "" },
+      "HasMatch": { "type": "Boolean", "defaultValue": false },
+      "Done": { "type": "Boolean", "defaultValue": false },
+      "Failed": { "type": "Boolean", "defaultValue": false }
+    },
+    "folder": { "name": "Dynamics" },
+    "annotations": []
+  }
+}

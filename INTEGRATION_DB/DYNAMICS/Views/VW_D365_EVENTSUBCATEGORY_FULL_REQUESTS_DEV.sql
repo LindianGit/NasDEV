@@ -1,0 +1,42 @@
+CREATE OR REPLACE VIEW INTEGRATION_DB.DYNAMICS.VW_D365_EVENTSUBCATEGORY_FULL_REQUESTS_DEV AS
+
+-- Every source name is classified in the review view. Only explicitly
+-- approved Categories can become candidates; the pipeline checks Dynamics.
+-- Pending name mappings are commented in the review view, not repeated here.
+WITH CANDIDATE AS (
+    SELECT S.*, M.API_BASE_URL
+    FROM INTEGRATION_DB.DYNAMICS.VW_D365_EVENTSUBCATEGORY_SOURCE_REVIEW_DEV S
+    JOIN AUDIT_DB.CONFIG.PIPELINE_METADATA M
+      ON M.PIPELINE_ID = 'D365_WRITEBACK' AND M.SOURCE_INSTANCE = 'SNOWFLAKE_DEV'
+     AND M.ENTITY_ID = 'CAMPAIGN'
+     AND M.API_BASE_URL = 'https://nasdatamig.crm11.dynamics.com/api/data/v9.2'
+    WHERE S.REVIEW_STATUS = 'LIVE_TARGET_CHECK_REQUIRED'
+      AND NOT EXISTS (
+          SELECT 1 FROM MDM_DB.GOLD.EVENTSUBCATEGORY_FULL_TRACKING_DEV L
+          WHERE L.TARGET_GUID = S.PLANNED_GUID
+      )
+    QUALIFY COUNT(*) OVER (PARTITION BY S.SOURCE_RECORD_ID) = 1
+),
+REQUESTS AS (
+    SELECT *, PLANNED_GUID AS TARGET_GUID,
+        API_BASE_URL || '/mhnas_eventsubcategories(' || PLANNED_GUID || ')' AS REQUEST_URL,
+        OBJECT_CONSTRUCT(
+            'mhnas_name', SUBCATEGORY_NAME,
+            'mhnas_Category@odata.bind', '/mhnas_eventcategories(' || CATEGORY_GUID || ')'
+            -- MAPPING: Approve each new name and Category in
+            -- VW_D365_EVENTSUBCATEGORY_SOURCE_REVIEW_DEV, then forward any
+            -- additional mapped field here and include it in REQUEST_MD5.
+            -- Example only: 'approved_target_field', CONFIRMED_SOURCE_VALUE.
+        ) AS REQUEST_BODY
+    FROM CANDIDATE
+)
+SELECT SOURCE_RECORD_ID, SUBCATEGORY_NAME, CATEGORY_GUID, CATEGORY_NAME,
+    GOLDEN_RECORD_ID, TARGET_GUID, REQUEST_URL, REQUEST_BODY,
+    MD5(TO_VARCHAR(ARRAY_CONSTRUCT(
+        'EVENTSUBCATEGORY_FULL_V2', SOURCE_RECORD_ID, SUBCATEGORY_NAME,
+        CATEGORY_GUID, CATEGORY_NAME, TARGET_GUID, REQUEST_URL
+    ))) AS REQUEST_MD5
+FROM REQUESTS;
+
+GRANT SELECT ON VIEW INTEGRATION_DB.DYNAMICS.VW_D365_EVENTSUBCATEGORY_FULL_REQUESTS_DEV
+TO ROLE R_NAS_ETL_DEV;

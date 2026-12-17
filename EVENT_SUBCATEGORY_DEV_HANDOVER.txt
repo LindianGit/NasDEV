@@ -1,5 +1,151 @@
-EVENT SUB CATEGORY - DEV PILOT HANDOVER
-======================================
+EVENT SUB CATEGORY - DEV HANDOVER
+================================
+
+CURRENT DEV PARTIAL-FULL HANDOVER
+================================
+
+The agreed DEV partial-FULL milestone is complete; full-population loading,
+unapproved mappings and existing-record incremental updates are not complete.
+
+The user reported a successful DEV FULL debug, run
+75adfbc6-832a-42c3-8aed-8cdd1062a0ff: one CREATED and zero REUSED.
+Half Marathon was the only approved new candidate in that run. After approving
+Abseil and Adventure Trek, the user reported a successful further DEV run and
+confirmed that the records appeared in Dynamics. The later run ID,
+CREATED/REUSED counts and Dynamics IDs were not supplied for this handover.
+
+The user reported that incremental ADF validation succeeded; publication and
+incremental execution are not confirmed. No full-volume performance is
+claimed. The user operates DEV. Pilot and shared dispatcher definitions
+remain unchanged.
+
+The review view classifies every current RE Event Type Subcategory name,
+including blank names, without assuming a Dynamics extract. It distinguishes
+captured IDs, identity/prior-attempt reconciliation, missing Category approval
+and candidates requiring a live Dynamics check. XREF is identity evidence,
+not proof that the live target is still active or has the expected Category.
+
+Half Marathon, Abseil and Adventure Trek -> Sporting event are provisionally
+approved for DEV processing.
+Marathon -> Sporting event is pilot evidence, not permission to recreate it.
+The other nine source names remain held until explicitly approved; neither workbook
+provides a general rule. The user approved this DEV process reading the
+existing Event Attributes view, which references RAW_PROD, and confirmed the
+selected Half Marathon, Abseil and Adventure Trek creations have no unwanted
+external effects. That does not approve production access or external effects
+for other records.
+
+Both workbooks were reviewed: WIP Mapping V6 rows 953-969 and 3912-3928;
+new Metadata V4&5 rows 3283-3311. The route handles reference records only;
+it does not modify Events or implement the agreed future multi-value hold.
+
+FULL-LOAD FIELD MAPPING
+-----------------------
+
+The WIP Events rows mark only Category and Sub Category Name Y for migration;
+the duplicate Community Events rows have blank migration flags. The newer
+metadata lists additional name/virtual fields but no migration flags.
+Y/N below is the WIP Events flag, not an API requirement. "Sent" describes
+the current FULL request; it does not mean every source name is approved.
+
+RE / SNOWFLAKE                           DYNAMICS FIELD                Y/N  SENT
+RE Event attribute VALUE -> approved     mhnas_name                    Y    Yes
+canonical name; one record per name.
+Approved Category GUID; mapping for      mhnas_category                Y    Yes,
+other source names is held.              (mhnas_Category@odata.bind)        lookup
+No RE target GUID; deterministic        mhnas_eventsubcategoryid       N    URL
+DEV target ID for creates, verified
+and captured in XREF/ledger.
+No RE mapping; system metadata fields:   createdby, createdon,           N    No
+                                         createdonbehalfby,
+                                         importsequencenumber,
+                                         modifiedby, modifiedon,
+                                         modifiedonbehalfby,
+                                         organizationid,
+                                         overriddencreatedon,
+                                         statecode, statuscode,
+                                         timezoneruleversionnumber,
+                                         utcconversiontimezonecode,
+                                         versionnumber
+
+Existing matches are not created; their actual Dynamics IDs are captured.
+The FULL path checks statecode in the live response but does not send it.
+The newer workbook additionally lists createdbyname, createdbyyominame,
+createdonbehalfbyname, createdonbehalfbyyominame, mhnas_categoryname,
+modifiedbyname, modifiedbyyominame, modifiedonbehalfbyname,
+modifiedonbehalfbyyominame, organizationidname, statecodename and
+statuscodename. These additional fields are not sent; no migration flag
+is supplied for them in the WIP Events list.
+
+The WIP Name note refers to "101: Community/DIY Fundraising - Event
+Categories" but does not specify the RE attribute used here. Both workbooks
+lack a general RE-to-Category rule; the selected source and Categories remain
+provisional. No Events are linked by this reference-data load.
+
+DEV SQL deployment order (the user applies and compiles):
+
+1. MDM_DB\GOLD\Tables\EVENTSUBCATEGORY_FULL_TRACKING_DEV.sql
+   Create once; never replace or clear the ledger.
+2. INTEGRATION_DB\DYNAMICS\Views\VW_D365_EVENTSUBCATEGORY_SOURCE_REVIEW_DEV.sql
+3. INTEGRATION_DB\DYNAMICS\Views\VW_D365_EVENTSUBCATEGORY_FULL_REQUESTS_DEV.sql
+4. MDM_DB\GOLD\Procedures\SP_EVENTSUBCATEGORY_FULL_TRACKING_DEV.sql
+5. INTEGRATION_DB\DYNAMICS\Views\VW_D365_EVENTSUBCATEGORY_INCREMENTAL_REQUESTS_DEV.sql
+
+After compilation, one read-only review gives the current source population
+and reasons for holds. Historical Walk/Cycle results below are not live data:
+
+SELECT SOURCE_NAME, SOURCE_ATTRIBUTE_ROWS, CATEGORY_NAME, CAPTURED_GUID,
+       TRACKING_STATUS, ATTEMPT_ROWS, REVIEW_STATUS
+FROM INTEGRATION_DB.DYNAMICS.VW_D365_EVENTSUBCATEGORY_SOURCE_REVIEW_DEV
+ORDER BY SOURCE_NAME NULLS FIRST;
+
+For further names, obtain explicit DEV Category and external-effect approval,
+then add the approved name, Category ID and Category name in the review view's
+APPROVED_MAPPINGS. Do not infer the Category from an Event. A captured or
+previously attempted identity may still require reconciliation. A source
+name without an approved Category is not sent to Dynamics for live matching.
+Thus historical Walk/Cycle matches are not automatically adopted: their
+Category must first be agreed.
+
+The local ADF definitions, in dependency order, are:
+  ADF Pipeline\Dynamics\PL_D365_EVENTSUBCATEGORY_FULL_DEV.json
+  ADF Pipeline\Dynamics\PL_D365_EVENTSUBCATEGORY_INCREMENTAL_DEV.json
+The user debug-ran FULL and validated incremental in DEV. Publication status
+and an incremental execution have not been confirmed.
+
+FULL defaults to 10; any positive count selects up to that many candidates,
+and 0 selects ALL eligible candidates. AllowDevCreate defaults false. There
+is no arbitrary ten-row ceiling. Counts include both CREATED and REUSED
+records.
+
+For each approved candidate, FULL reads the live approved parent and checks
+the live target by name or planned ID. Reservation revalidates the request.
+No match: reserve the request, use create-only PATCH (If-None-Match: *),
+verify returned ID, name, Category and active state, then atomically capture
+XREF and CREATED. One unique active name match with the approved Category:
+atomically capture its existing ID and REUSED, without updating Dynamics.
+Multiple, inactive, invalid or mismatched matches are held and fail.
+Category conflicts are not silently reused. The Half Marathon debug reported
+one CREATED; a successful reuse has not been confirmed in the provided results.
+
+Incremental is separately gated off by default. Once explicitly enabled it
+calls the same FULL route for new approved candidates, with the same count
+control and safety checks. The incremental review view marks captured
+identities PATCH_HELD / BASELINE_REQUIRED with no executable body or
+fingerprint. Existing-record updates and change detection are not implemented:
+agree a baseline, eligible fields and update/null rules before enabling them.
+
+Use one Event Sub Category writer across pilot, shared, FULL and incremental.
+Pipeline concurrency cannot coordinate independent writers; a live name
+check is not a cross-application natural-key lock. For uncertain writes,
+incomplete responses or capture failures, stop and reconcile the same target,
+ledger and XREF; never clear tracking or retry blindly. The agreed small DEV
+partial load has been performed; record run IDs and CREATED/REUSED counts for
+any future runs.
+
+========================================================
+HISTORICAL PILOT HANDOVER
+========================================================
 
 Status: 24 November 2026
 Environment: DEV only
