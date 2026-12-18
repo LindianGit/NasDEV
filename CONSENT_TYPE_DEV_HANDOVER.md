@@ -1,5 +1,49 @@
 # Consent Type DEV handover
 
+## Four-name DEV FULL preparation, 18 December 2026
+
+The user chose to prepare the four previously unmatched names as separate
+DEV Consent Types, using their exact names: **Help Mailing**, **Membership
+Payments**, **Newsletter** and **Unsolicited Mail**. The 18 previously
+verified matches are retained, not recreated. This is a DEV decision, not a
+claim that NAS or mhance has signed off the production mappings or changed
+the workbook's assignment of responsibility.
+
+There was no Consent Type creation pilot. Reuse the previously verified
+type-name and ID metadata, the existing rule-derived names and the standalone
+FULL tracking pattern; the Consent pilot is a different entity and does not
+prove Consent Type creation. Both mapping workbooks identify `mha_name` with
+a maximum length of 100; the WIP maps CodeDescriptions Description and
+states that mhance will load the types. The new workbook also says NAS must
+determine which types to create.
+
+The local definitions are a draft, not compiled, published or run:
+
+1. [Tracking table](MDM_DB/GOLD/Tables/CONSENTTYPE_FULL_TRACKING_DEV.sql).
+2. [Preview](INTEGRATION_DB/DYNAMICS/Views/VW_D365_CONSENTTYPE_FULL_PREVIEW_DEV.sql).
+3. [Request view](INTEGRATION_DB/DYNAMICS/Views/VW_D365_CONSENTTYPE_FULL_REQUESTS_DEV.sql).
+4. [Tracking procedures](MDM_DB/GOLD/Procedures/SP_CONSENTTYPE_FULL_TRACKING_DEV.sql).
+5. [FULL pipeline](<ADF Pipeline/Dynamics/PL_D365_CONSENTTYPE_FULL_DEV.json>).
+
+Only the four approved names are eligible. The preview holds a name if it is
+absent from the existing RE-derived rule view or already appears in the
+Dynamics extract. A live duplicate check also stops if a name or planned ID
+exists, or the response is incomplete. Do not equate similar names or rely
+on the existing view's oldest-record duplicate selection. The draft uses
+create-only deterministic IDs, an atomic reservation, and combined
+XREF/ledger capture. A duplicate or uncertain write must be reconciled
+before retrying; never clear tracking or overlap writers.
+
+The pipeline defaults to 10, accepts a positive count or zero for ALL
+eligible names, and has both execution gates off by default. It neither
+creates personal Consent records nor changes the shared dispatcher, the
+Consent rule view or existing business gates. Owner is omitted because no
+migration owner has been agreed. Confirm actual target create metadata and
+DEV automation/synchronisation safety before the first write. The target
+extract must refresh before existing rule views can resolve newly created
+types; XREF capture alone does not refresh them. Incremental processing is
+not implemented or claimed.
+
 ## Status at 27 November 2026
 
 **Existing reference data verified; four mappings outstanding.**
