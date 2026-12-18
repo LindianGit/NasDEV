@@ -1,5 +1,61 @@
 # Postcode DEV pilot handover
 
+## FULL preparation at 18 December 2026
+
+The user chose to prepare a DEV FULL load for missing **full RE postcodes**
+and to reuse the existing Dynamics postcode reference entries rather than
+recreate them. The 144 active entries previously supplied included area and
+district values; they are not evidence that full RE postcodes were migrated.
+The user confirmed that these existing entries do not need loading again.
+Whether they cover every required postcode has not been established. The
+source checks below found only masked values. No source-backed Postcode FULL
+load has been run.
+
+The user reported that the ADF pipeline validated after the local
+`SET_ResetReservation` empty-value correction. Publication and the results
+of compiling the SQL definitions have not been confirmed. The FULL route
+remains untested. The prepared definitions, in setup order, are:
+
+1. [Tracking table](MDM_DB/GOLD/Tables/POSTCODE_FULL_TRACKING_DEV.sql).
+2. [Source preview](INTEGRATION_DB/DYNAMICS/Views/VW_D365_POSTCODE_FULL_PREVIEW_DEV.sql).
+3. [Request view](INTEGRATION_DB/DYNAMICS/Views/VW_D365_POSTCODE_FULL_REQUESTS_DEV.sql).
+4. [Tracking procedures](MDM_DB/GOLD/Procedures/SP_POSTCODE_FULL_TRACKING_DEV.sql).
+5. [FULL pipeline](<ADF Pipeline/Dynamics/PL_D365_POSTCODE_FULL_DEV.json>).
+
+The preview groups addresses by normalised postcode and holds masked, missing,
+incomplete and non-UK-formatted values. It includes a conservative UK-shaped
+format check, not proof that a postcode exists. Both mapping workbooks were
+consulted: the WIP maps the Postcode ID and comments on Contact and
+organisation address postcodes; the new workbook's `Metadata V4&5` has no
+`mhnas_postcode` row. The payload uses the pilot's Name mapping; Nation and
+Cross Border are omitted because their source/classification rules are not
+confirmed. No Contact or Account is updated.
+
+The draft uses one distinct full postcode as its identity, and records the
+source key, Dynamics ID and run ID. It links one matching active existing
+Dynamics record or creates a missing record with a deterministic create-only
+ID. Multiple matches, inactive matches and conflicting IDs stop for
+reconciliation. It records `EXISTING` separately from `CREATED`, with XREF
+and ledger changes committed together. The count defaults to 10; a positive
+count or zero for ALL selects postcode keys to process, including reused
+matches. Do not clear the ledger or overlap writers.
+
+The live duplicate check reads the Dynamics postcode list and **fails closed**
+if the response is paginated or incomplete. Pagination must be implemented
+before a FULL run can proceed beyond this service-response limit; the draft
+does not silently treat the first page as the complete list. The pilot's
+synthetic-only safety confirmation does not establish safety for real
+postcode writes. Both execution gates default off, and the synthetic pilot
+must not be repeated or treated as a real source.
+
+The existing 144 entries are available as DEV reference data; no reload of
+them is required. An authorised source with usable RE postcodes is needed
+only if additional source-backed full postcodes are to be loaded. Once
+available, confirm the SQL setup and run a read-only preview. Agree
+real-record automation/synchronisation safety and verify the new create/reuse
+path before a partial run. Incremental processing is not implemented or
+claimed.
+
 ## Status at 28 November 2026
 
 **The user reported success after the synthetic Postcode pilot run
