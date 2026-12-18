@@ -106,6 +106,59 @@ Tracking identifies records for possible removal; it does not by itself
 provide a tested removal-and-reload process. That process must be verified
 before it is relied on.
 
+## Exclusion Opt Out All Contact FULL draft
+
+The user ran the DEV preview and reported 24 potential candidates, 127 rows
+held for multiple source rows, 3,118 for party identity and 2,676 for
+privacy. Deployment and compilation of the remaining components are not
+confirmed, and the FULL route has not been run. There is no real Exclusion
+pilot: the earlier Exclusion List pilot was synthetic and is not reused as a
+real parent. The initial scope is RE `Contact Exclusions` /
+`Opt Out All Contact` only, not the other exclusion types or solicit codes.
+The WIP workbook maps the attribute date and reason; the newer workbook did
+not identify an Exclusion entity. The review did not establish how to use
+solicit codes or determine the current state from conflicting history.
+
+The [preview](INTEGRATION_DB/DYNAMICS/Views/VW_D365_EXCLUSION_FULL_PREVIEW_DEV.sql)
+identifies source rows and holds duplicate source rows, ambiguous or suppressed
+parties, malformed dates and notes longer than 2,000 characters. Empty dates
+are omitted. The user chose to include mapped reasons in Dynamics; the
+preview does not display them, and request and response activities use secure
+input/output. A potential candidate is not approval to dispatch.
+
+The [request view](INTEGRATION_DB/DYNAMICS/Views/VW_D365_EXCLUSION_FULL_REQUESTS_DEV.sql),
+[tracking/configuration setup](MDM_DB/GOLD/Tables/EXCLUSION_FULL_TRACKING_DEV.sql),
+[reservation and capture procedures](MDM_DB/GOLD/Procedures/SP_EXCLUSION_FULL_TRACKING_DEV.sql),
+and [FULL pipeline](<ADF Pipeline/Dynamics/PL_D365_EXCLUSION_FULL_DEV.json>)
+form the draft route. It uses deterministic create-only IDs, live party,
+list and duplicate checks, atomic reservation, and combined XREF/ledger
+capture. The count defaults to 10; positive values select that many and zero
+selects all eligible. Stop and reconcile uncertain writes; do not clear the
+ledger or run overlapping writers. The shared dispatcher is unchanged.
+
+For user testing, the user needs to create an appropriate Exclusion List.
+The user approved the proposed separate DEV list name `Opt Out All Contact`;
+the synthetic test list must not be used. An earlier DEV check found no real
+lists, but the live environment has not been rechecked. Promotion follows
+user testing; its scope, destination and approval remain to be agreed.
+Current work remains DEV-only.
+
+The configuration starts disabled
+with no list ID. The existing `EXCLUSION_RULES` business gate remains open;
+the draft independently requires exactly one closed gate and does not change
+it. Both pipeline execution parameters default to false. DEV automation,
+communications and live synchronisation safety is not yet confirmed.
+
+Once the user has reviewed and approved the design and prerequisites, the
+setup order is tracking/configuration, preview, request view, procedures and
+ADF pipeline. Before a partial run, establish the real list ID, agree the
+applicable business gate and source-history rules, and verify the actual
+Dynamics lookup response properties `_mhnas_customerid_value` and
+`_mhnas_exclusionlistid_value` used by the draft; they have not been proven
+for this route. Review the exclusion payload and target metadata as a new
+write path. Only an authorised operator may configure or enable it.
+No independent incremental implementation is claimed.
+
 ## Consent Donations-only FULL preparation
 
 The user approved the conservative Contact-only scope and confirmed that
